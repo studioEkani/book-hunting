@@ -15,7 +15,7 @@ Recherches (YAML + Telegram) → API eBay Browse → normalisation → dédoublo
 | **Python** | tout le code | gratuit, lisible, la référence pour la data |
 | **API eBay Browse** | source V1 | accès officiel et gratuit (5 000 appels/jour), pas de scraping |
 | **SQLite** | base MASTER | un seul fichier, zéro serveur |
-| **GitHub Actions** | planification | tourne toutes les 30 min, même PC éteint, gratuit (≈1 500 min/mois sur 2 000 offertes) |
+| **GitHub Actions** | planification | tourne toutes les heures, même PC éteint, gratuit (≈720 min/mois sur 2 000 offertes, le reste pour la veille multisource) |
 | **Bot Telegram existant** | alertes + commandes | API HTTP simple, notifications push sur ton téléphone |
 
 ### Où sont les données ?
@@ -44,7 +44,7 @@ La **valeur marchande** reste « non documentée » tant qu'aucune vente réalis
 `/aide` · `/recherches` · `/wishlist` · `/ajouter nom | requête | budget | catégorie` · `/supprimer id`
 · `/budget id montant` · `/pause id` · `/reprendre id` · `/dernieres` · `/achete id [prix]` · `/ignorer id` · `/maintenant`
 
-Le bot tourne par passages (30 min) : le bouton **Ouvrir l'annonce** est instantané, les autres
+Le bot tourne par passages (toutes les heures) : le bouton **Ouvrir l'annonce** est instantané, les autres
 boutons et commandes sont traités au passage suivant. Pour forcer un passage : *Actions → BOOK HUNTING → Run workflow*.
 
 ## Lancer en local (optionnel)

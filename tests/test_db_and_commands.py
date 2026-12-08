@@ -49,3 +49,12 @@ def test_buttons():
     assert db.get_listing(conn, lid)["status"] == "bought"
     assert conn.execute("SELECT purchase_price FROM acquisitions").fetchone()[0] == 10.0
     assert "Wishlist" in handle_callback(conn, f"wish:{lid}") or "wishlist" in handle_callback(conn, f"wish:{lid}")
+
+
+def test_statut():
+    conn = db.connect(":memory:")
+    assert "Aucun" in handle_command(conn, "/statut")
+    rid = db.start_run(conn)
+    db.finish_run(conn, rid, "partial", errors=["eBay KO"], items_seen=3)
+    out = handle_command(conn, "/statut")
+    assert "3 annonces vues" in out and "eBay KO" in out

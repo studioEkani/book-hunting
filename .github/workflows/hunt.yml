@@ -2,7 +2,7 @@ name: BOOK HUNTING
 
 on:
   schedule:
-    - cron: "7,37 * * * *"        # toutes les 30 min (heure UTC)
+    - cron: "7 * * * *"              # toutes les heures (quota gratuit : 2 000 min/mois en privé, partagé avec intel.yml)
   workflow_dispatch:
     inputs:
       mode:

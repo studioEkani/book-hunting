@@ -99,7 +99,7 @@ def run(settings: Settings) -> int:
             msg = "Chat Telegram inconnu : envoie /start au bot. Chasse reportée."
             db.finish_run(conn, run_id, "error", errors=errors + [msg], **stats)
             log.error(msg)
-            return 1
+            return 0
 
     first_run = db.get_setting(conn, "initialized") is None
     ebay = EbayClient(settings.ebay_client_id, settings.ebay_client_secret)
@@ -192,7 +192,9 @@ def run(settings: Settings) -> int:
     log.info("Exécution %s : %s", status, stats)
     for e in errors:
         log.warning("Erreur : %s", e)
-    return 0 if status != "error" else 1
+    # Toujours 0 : une source bloquée ne doit pas faire « échouer » le workflow
+    # (sinon GitHub t'envoie un e-mail). Les erreurs sont dans la table runs et via /statut.
+    return 0
 
 
 def main(argv=None) -> int:
@@ -209,15 +211,20 @@ def main(argv=None) -> int:
         settings.dry_run = True
     if args.ecarts:
         settings.force_gaps = True
+    if settings.ebay_client_id:
+        # Diagnostic sans fuite : l'App ID n'est pas secret, du Cert ID on ne montre que la forme.
+        sec = settings.ebay_client_secret
+        log.info("eBay App ID : %s… · Cert ID : %s, %d caractères",
+                 settings.ebay_client_id[:22], "commence par PRD-" if sec.startswith("PRD-") else "ne commence PAS par PRD-", len(sec))
     try:
         if args.test_telegram:
             return test_telegram(settings)
         if args.intel:
             return run_intel(settings)
         return run(settings)
-    except (TelegramError, EbayError) as exc:
-        log.error("%s", exc)
-        return 1
+    except Exception as exc:  # noqa: BLE001 - on journalise tout, sans faire échouer le workflow
+        log.exception("Erreur inattendue : %s", exc)
+        return 0
 
 
 if __name__ == "__main__":
