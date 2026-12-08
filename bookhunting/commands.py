@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import re
 
-from . import db, intel, pricegap
+from . import calpaste, db, intel, pricegap
 from .telegram import Telegram, TelegramError, esc
 
 log = logging.getLogger(__name__)
@@ -19,6 +19,7 @@ HELP = """<b>BOOK HUNTING · commandes</b>
 /recherches : liste de tes recherches
 /wishlist : recherches wishlist uniquement
 <b>Ajouter plein de livres d'un coup :</b> colle simplement ta liste dans le bot, un livre par ligne (prix max optionnel : « Akira tome 1 80€ »)
+<b>Chasse aux Livres :</b> sur une liste (Perles rares...), fais Ctrl+A puis Ctrl+C et colle tout ici
 /ajouter nom | requête | budget | catégorie : ajoute une recherche wishlist
    ex : <code>/ajouter Akira Glénat EO | akira glenat 1990 | 80 | Manga</code>
 /supprimer id : supprime une recherche
@@ -79,6 +80,10 @@ def handle_updates(tg: Telegram, conn, chat_id: str, actions_url: str = "") -> i
                 text = (msg.get("text") or "").strip()
                 if text.startswith("/"):
                     tg.send_text(chat_id, handle_command(conn, text, actions_url))
+                    handled += 1
+                elif text and calpaste.looks_like_cal_paste(text):
+                    # Copier-coller d'une liste Chasse aux Livres (Ctrl+A, Ctrl+C sur la page)
+                    tg.send_text(chat_id, calpaste.handle_paste(conn, text))
                     handled += 1
                 elif text:
                     # Texte simple collé dans le bot = livres à ajouter (un par ligne)
@@ -191,14 +196,23 @@ def handle_command(conn, text: str, actions_url: str = "") -> str:
         return intel.status_report(conn)
 
     if cmd == "/base":
+        calpaste.ensure_schema(conn)
+        cal_n = conn.execute("SELECT COUNT(*) FROM cal_wanted").fetchone()[0]
+        cal_top = conn.execute("SELECT title, demand_count FROM cal_wanted WHERE demand_count IS NOT NULL"
+                               " ORDER BY demand_count DESC LIMIT 5").fetchall()
+        cal_txt = ""
+        if cal_n:
+            cal_txt = (f"\n\n<b>{cal_n} livres recherchés</b> copiés depuis Chasse aux Livres · plus demandés :\n"
+                       + "\n".join(f"{r['demand_count']} · {esc(r['title'][:55])}" for r in cal_top))
         rows = conn.execute("SELECT * FROM book_refs WHERE signal='recherche' ORDER BY best_rank IS NULL,"
                             " best_rank, last_seen DESC LIMIT 15").fetchall()
         total = conn.execute("SELECT COUNT(*) FROM book_refs").fetchone()[0]
         if not rows:
-            return "Base de connaissances vide pour l'instant (remplie automatiquement au prochain passage)."
+            return ("Base de connaissances vide pour l'instant (remplie automatiquement au prochain passage)."
+                    + cal_txt)
         return f"<b>{total} références</b> · les plus recherchées :\n" + "\n".join(
             f"#{r['best_rank'] or '-'} · {esc(r['title'] or r['isbn'])} · {esc(r['author'] or '')} · {r['isbn']}"
-            for r in rows)
+            for r in rows) + cal_txt
 
     gap_reply = pricegap.handle_command(conn, cmd, arg)
     if gap_reply is not None:

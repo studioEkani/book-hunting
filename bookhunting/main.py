@@ -12,7 +12,7 @@ import logging
 import os
 import sys
 
-from . import db, fast, intel, pricegap
+from . import calpaste, db, fast, intel, pricegap
 from .commands import discover_chat_id, handle_updates
 from .config import Settings, load_yaml_searches
 from .notify import alert_buttons, format_alert
@@ -118,6 +118,12 @@ def run_auto(settings: Settings) -> int:
     """Un seul workflow toutes les 5 min (une seule écriture de la base à la fois) :
     les sources rapides à chaque passage, les passages longs quand leur heure est venue."""
     conn = db.connect(settings.db_path)
+    try:                                 # listes Chasse aux Livres copiées par toi, livrées avec le code
+        added = calpaste.import_seeds(conn)
+        if added:
+            log.info("Chasse aux Livres (copier-coller) : %d référence(s) importée(s)", added)
+    except Exception:  # noqa: BLE001
+        log.exception("Import des listes Chasse aux Livres en erreur")
     steps = []
     if _minutes_since(conn, "last_hunt") >= HUNT_EVERY_MIN:
         db.set_setting(conn, "last_hunt", db.now())
