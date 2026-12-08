@@ -442,15 +442,40 @@ HELP = """
 /suivis : ouvrages comparés · /nesuivre id
 /offre id prix [source] [lien] : ajoute un prix vu ailleurs (Chasse aux Livres, Vinted...)
    ex : <code>/offre 3 45 chasse-aux-livres</code>
+/cal lien-ou-ISBN prix : un prix vu sur Chasse aux Livres sert de valeur de référence
+   ex : <code>/cal https://www.chasse-aux-livres.fr/prix/2070360024/... 85</code>
 /ecarts : derniers écarts calculés
 /ecart id : détail des offres d'un ouvrage"""
 
 
+def cal_price(conn, arg: str) -> str:
+    """/cal <lien Chasse aux Livres ou ISBN> <prix> : un prix vu sur Chasse aux Livres devient
+    un prix de référence pour estimer la valeur de ce livre (30 jours)."""
+    parts = arg.split()
+    link = next((p for p in parts if "chasse-aux-livres.fr/prix/" in p), None)
+    m = re.search(r"/prix/(\d{9}[\dXx])(?:/\S*?(97[89]\d{10}))?", link or "")
+    isbn = normalize_isbn((m.group(2) or m.group(1)) if m else next(
+        (p for p in parts if normalize_isbn(p)), ""))
+    prices = [float(p.replace(",", ".").rstrip("€")) for p in parts
+              if p is not link and re.fullmatch(r"\d+([.,]\d{1,2})?€?", p) and not normalize_isbn(p)]
+    if not isbn or not prices:
+        return ("Format : <code>/cal lien-ou-ISBN prix</code>\n"
+                "Ex. : <code>/cal https://www.chasse-aux-livres.fr/prix/2070360024/... 85</code>")
+    wid, _ = add_watch(conn, isbn, origin="chasse-aux-livres", label=isbn)
+    for price in prices:
+        add_manual_offer(conn, wid, price, "chasse-aux-livres", link)
+    return (f"📚 Prix Chasse aux Livres enregistré pour l'ISBN {isbn} : "
+            + ", ".join(f"{p:.2f} €" for p in prices)
+            + f" (E{wid}). Il sert de référence de valeur pendant 30 jours.")
+
+
 def handle_command(conn, cmd: str, arg: str) -> str | None:
     """Renvoie la réponse, ou None si la commande ne concerne pas ce module."""
-    if cmd not in ("/suivre", "/suivis", "/nesuivre", "/offre", "/ecarts", "/ecart"):
+    if cmd not in ("/suivre", "/suivis", "/nesuivre", "/offre", "/ecarts", "/ecart", "/cal"):
         return None
     ensure_schema(conn)
+    if cmd == "/cal":
+        return cal_price(conn, arg)
     if cmd == "/suivre":
         text, _, pct = arg.partition("|")
         if not text.strip():
