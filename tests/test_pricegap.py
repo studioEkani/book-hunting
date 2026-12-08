@@ -80,7 +80,7 @@ def test_full_run_writes_gap_and_prints_alert(capsys):
     assert stats["watches_checked"] == 1 and stats["gaps_found"] == 1
     gap = conn.execute("SELECT * FROM price_gaps").fetchone()
     assert gap["cheapest_total"] == 8 and gap["reference_value"] == 120 and gap["priority"] == "P1"
-    assert "8,00 €</b> au lieu de ~120,00 €" in capsys.readouterr().out
+    assert "8 € sur" in (o := capsys.readouterr().out) and "vaut ~120 €" in o
 
 
 def test_gap_commands():

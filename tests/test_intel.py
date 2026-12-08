@@ -119,8 +119,8 @@ def test_bourse_new_stock_matches_reference_and_alerts(capsys):
     assert stats["ref_hits"] == 1 and len(found) == 1 and found[0]["priority"] == "P3"
     intel.send_alerts(conn, found, None, None, stats)
     out = capsys.readouterr().out
-    assert "Kamui Den - Tome 2" in out and "7,50 €" in out and "ISBN 9782505011002" in out
-    assert "Pas encore de prix comparable" in out
+    assert "Kamui Den - Tome 2" in out and "7,50 €" in out and "Acheter" in out
+    assert "valeur inconnue" in out
     # 2e passage : même offre, pas de nouvelle alerte
     found2 = []
     intel.scan_bourse(conn, FakeClient({"products.json?limit=250&page=1": json.dumps(payload)}), stats, found2)
@@ -140,7 +140,7 @@ def test_measured_gap_gives_p1():
     a = intel.evaluate(conn, o, intel.ref_for(conn, "9782505011002"))
     assert a["kind"] == "ecart" and a["priority"] == "P1"
     text = intel.format_alert(a)
-    assert "~120,00 €" in text and "marge ≈ 93,00 €" in text and "OUVRIR L'ANNONCE" in text
+    assert "vaut ~120 €" in text and "Marge ≈ 93 €" in text and "Acheter" in text
 
 
 def test_ammareal_slug_matching():
@@ -198,7 +198,7 @@ def test_discovery_by_ebay_gap(capsys):
     assert a["priority"] == "P1" and a["gap"].reference == 75
     assert intel.ref_for(conn, "9782070648887")["signal"] == "ecart_ebay"     # la base s'enrichit
     text = intel.format_alert(a)
-    assert "marge ≈ 57,48 €" in text and "même ISBN" in text
+    assert "Marge ≈ 57,48 €" in text
     # le livre banal n'est plus recontrôlé, et rien n'est recherché deux fois
     assert conn.execute("SELECT active FROM price_watches WHERE key='isbn:9780553409734'").fetchone()[0] == 0
     intel.discover_with_ebay(conn, ebay, [cheap, banal], stats, [])
@@ -246,9 +246,9 @@ def test_market_match_and_alert(capsys):
     a = intel.market_alert(o, idx.match(o["title"], o["author"]))
     assert a and a["priority"] == "P3"
     text = intel.format_alert(a)
-    assert "350 € chez" in text and "édition à confirmer" in text
+    assert "vaut ~350 €" in text and "même édition ?" in text
     assert intel.market_alert({**o, "price": 150.0}, idx.match(o["title"], o["author"])) is None  # écart trop faible
-    assert "marge ≈ 291,50 €" in text
+    assert "Marge ≈ 292 €" in text
 
 
 def test_budget_and_net_margin_rules():

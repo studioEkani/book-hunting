@@ -368,16 +368,12 @@ def format_gap_alert(watch, gap: Gap) -> str:
                 ref_price=gap.reference,
                 ref_label=f"médiane de {gap.n_offers - 1} autres offres (prix affichés, pas des ventes)",
                 margin=gap.net_margin, confidence="bonne (même ISBN)" if watch["isbn"] else "moyenne (recherche par titre)",
-                why=", ".join(gap.reasons[:2]), to_check=", ".join(gap.to_check[:2]))
+                why="", to_check="")
 
 
 def gap_buttons(watch, gap: Gap):
-    rows = []
-    if gap.cheapest and gap.cheapest.get("url"):
-        rows.append([{"text": f"🛒 Acheter sur {platform_name(gap.cheapest['source'])}"[:60], "url": gap.cheapest["url"]}])
-    rows.append(compare_links(watch))
-    rows.append([{"text": "⏸ Ne plus suivre", "callback_data": f"unwatch:{watch['id']}"}])
-    return rows
+    from .notify import buy_button
+    return [buy_button(gap.cheapest["url"])] if gap.cheapest and gap.cheapest.get("url") else []
 
 
 # ---------- passage complet ----------

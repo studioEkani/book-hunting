@@ -627,17 +627,12 @@ def format_alert(a: dict) -> str:
                 buy_total=buy, shipping_known=o.get("shipping") is not None,
                 platform=SOURCE_NAME.get(o["source"], o["source"]), url=o["url"],
                 ref_price=ref_price, ref_label=ref_label, margin=margin, confidence=conf,
-                why=", ".join(why), to_check="même édition ? état réel, port")
+                why=", ".join(why), to_check="" if a["kind"] == "ecart" else "même édition ?")
 
 
 def alert_buttons(a: dict):
     from .notify import buy_button
-    rows = [buy_button(a["offer"]["url"], SOURCE_NAME.get(a["offer"]["source"], a["offer"]["source"]).split(" (")[0])]
-    if a.get("ref") and a["ref"]["source_url"]:
-        rows.append([{"text": "📊 Comparer sur Chasse aux Livres", "url": a["ref"]["source_url"]}])
-    if a.get("market"):
-        rows.append([{"text": "📚 Voir l'annonce du spécialiste", "url": a["market"]["url"]}])
-    return rows
+    return [buy_button(a["offer"]["url"])]
 
 
 def send_alerts(conn, found, tg, chat_id, stats):
