@@ -38,13 +38,15 @@ def _parse_price(s: str):
 
 
 def discover_chat_id(tg: Telegram, conn) -> str | None:
-    """Si TELEGRAM_CHAT_ID n'est pas défini : on prend le chat privé qui a envoyé /start."""
+    """Si TELEGRAM_CHAT_ID n'est pas défini : on prend le premier chat privé qui a écrit au bot."""
     known = db.get_setting(conn, "telegram_chat_id")
     if known:
         return known
-    for upd in tg.get_updates():
+    updates = tg.get_updates()
+    log.info("Telegram : %d message(s) en attente pour le bot", len(updates))
+    for upd in updates:
         msg = upd.get("message") or {}
-        if msg.get("chat", {}).get("type") == "private" and (msg.get("text") or "").startswith("/start"):
+        if msg.get("chat", {}).get("type") == "private":
             chat_id = str(msg["chat"]["id"])
             db.set_setting(conn, "telegram_chat_id", chat_id)
             log.info("Chat Telegram détecté : %s (%s)", chat_id, msg["chat"].get("first_name", ""))
