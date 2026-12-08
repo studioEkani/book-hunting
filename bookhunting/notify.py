@@ -40,13 +40,7 @@ def format_alert(listing: dict, search: dict, a: Assessment, kind: str = "new", 
 
 
 def alert_buttons(listing_id: int, url: str):
-    return [
-        [{"text": "🛒 Ouvrir l'annonce", "url": url}],
-        [{"text": "✅ Acheté", "callback_data": f"bought:{listing_id}"},
-         {"text": "🙈 Ignorer", "callback_data": f"ignore:{listing_id}"},
-         {"text": "⭐ Wishlist", "callback_data": f"wish:{listing_id}"}],
-        [{"text": "📊 Comparer les prix entre plateformes", "callback_data": f"cmp:{listing_id}"}],
-    ]
+    return [buy_button(url)]
 
 
 # ---------- Carte d'alerte unique (lisible sur téléphone) ----------
@@ -62,42 +56,26 @@ def card(*, priority: str, title: str, buy_total: float | None, platform: str, u
          condition: str | None = None, shipping_known: bool = True,
          ref_price: float | None = None, ref_label: str = "", margin: float | None = None,
          confidence: str = "", why: str = "", to_check: str = "", tag: str = "") -> str:
-    """Une alerte = l'essentiel en 6 lignes : quoi, combien, où, vaut combien, marge, lien.
-
-    Le lien d'achat est dans le texte ET en bouton, pour qu'on ne le rate pas."""
-    gap_line = ""
-    if ref_price and buy_total is not None:
-        gap = ref_price - buy_total
-        pct = gap / ref_price * 100 if ref_price else 0
-        gap_line = f"📉 <b>{_eur(buy_total)}</b> au lieu de ~{_eur(ref_price)} (−{pct:.0f} %)"
-    head = HEAD.get(priority, priority)
-    if margin is not None and margin > 0:
-        head += f" · marge ≈ {_eur(margin)}"
+    """Carte minimale, lisible d'un coup d'œil : marge, livre, prix vs valeur, 1 point à vérifier, 🛒."""
+    dot = {"P1": "🔴", "P2": "🟠", "P3": "🟡"}.get(priority, "⚪")
+    head = f"{dot} <b>Marge ≈ {_eur0(margin)}</b>" if margin and margin > 0 else f"{dot} <b>À regarder</b>"
     if tag:
-        head += f" · {tag}"
-    who = " — ".join(x for x in [esc(author) if author else "", f"ISBN {isbn}" if isbn else ""] if x)
-    lines = [f"<b>{head}</b>", "", f"📖 <b>{esc(title[:120])}</b>"]
-    if who:
-        lines.append(who)
-    if edition or condition:
-        lines.append("📚 " + " · ".join(esc(x) for x in [edition, condition] if x))
-    lines.append(f"💶 Prix : <b>{_eur(buy_total)}</b>"
-                 + (" port compris" if shipping_known else " + port") + f" sur {esc(platform)}")
-    if gap_line:
-        lines.append(gap_line)
-        if ref_label:
-            lines.append(f"<i>Référence : {esc(ref_label)}</i>")
-    else:
-        lines.append("<i>Pas encore de prix comparable : à toi de juger</i>")
-    if why:
-        lines.append(f"✅ {esc(why)}")
-    if confidence:
-        lines.append(f"🎯 Confiance : {esc(confidence)}")
-    if to_check:
-        lines.append(f"⚠️ À vérifier : {esc(to_check)}")
-    lines += ["", f'👉 <a href="{esc(url)}"><b>OUVRIR L\'ANNONCE POUR ACHETER</b></a>']
+        head += f" · {esc(tag)}"
+    lines = [head, f"<b>{esc(title[:90])}</b>" + (f" — {esc(author)}" if author else "")]
+    price = f"{_eur0(buy_total)} sur {esc(platform)}"
+    lines.append(f"{price} · vaut ~{_eur0(ref_price)}" if ref_price else f"{price} · valeur inconnue")
+    first_check = (to_check or "").split(",")[0].strip()
+    if first_check:
+        lines.append(f"⚠️ {esc(first_check)}")
+    lines.append(f'🛒 <a href="{esc(url)}"><b>Acheter</b></a>')
     return "\n".join(lines)
 
 
-def buy_button(url: str, platform: str) -> list[dict]:
-    return [{"text": f"🛒 Acheter sur {platform}"[:60], "url": url}]
+def _eur0(v) -> str:
+    if v is None:
+        return "?"
+    return f"{v:.0f} €" if abs(v - round(v)) < 0.005 or v >= 100 else f"{v:.2f} €".replace(".", ",")
+
+
+def buy_button(url: str, platform: str = "") -> list[dict]:
+    return [{"text": "🛒 Acheter", "url": url}]
