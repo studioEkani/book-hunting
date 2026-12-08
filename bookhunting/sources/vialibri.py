@@ -19,10 +19,11 @@ BASE = "https://www.vialibri.net"
 # Filtre sur le slug de l'URL (titre + auteur + année) : marché francophone et
 # mentions bibliophiliques. Le slug suffit pour trier avant de télécharger la fiche.
 FRENCH = re.compile(
-    r"edition-originale|envoi|dedicace|signe-|-signe|tirage|numerote|exemplaire|hors-commerce|grand-papier|"
-    r"japon|velin|pleiade|gallimard|flammarion|mercure-de-france|minuit|seuil|grasset|stock|plon|"
-    r"herge|tintin|asterix|spirou|franquin|moebius|bilal|tardi|druillet|manga|glenat|casterman|dargaud|dupuis|"
-    r"(?:^|-)(?:le|la|les|des|du|et|aux|une|dans|pour)(?:-|$)")
+    r"(?:^|-)(?:le|la|les|des|du|aux|une|dans|pour|sur|avec|originale|envoi|dedicace|dedicacee|"
+    r"numerote|numerotes|exemplaire|tirage|illustre|illustrations|oeuvres|poemes|roman|lettres)(?:-|$)|"
+    r"edition-originale|pleiade|gallimard|flammarion|mercure-de-france|editions-de-minuit|grasset|herge|tintin|asterix|spirou|"
+    r"franquin|moebius|bilal|tardi|druillet|glenat|casterman|dargaud|dupuis|lombard")
+NOT_BOOK = re.compile(r"autograph|letter|poster|photograph|shikishi|-card|postcard|-map-|carte-postale|lettre-autographe")
 SIGNAL = re.compile(r"edition-originale|first-edition|envoi|dedicace|signe|signed|tirage|numerote|limited|"
                     r"japon|velin|grand-papier|1st|eo-")
 LOT = re.compile(r"\blot\b|-lot-|collection-de|ensemble-de|set-of")
@@ -34,7 +35,7 @@ def parse_sitemap(xml: str) -> list[str]:
 
 def interesting(url: str) -> bool:
     slug = url.rsplit("/", 1)[-1]
-    return bool(FRENCH.search(slug)) and not LOT.search(slug)
+    return bool(FRENCH.search(slug)) and not LOT.search(slug) and not NOT_BOOK.search(slug)
 
 
 def parse_book(page: str) -> dict | None:

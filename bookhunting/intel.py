@@ -387,7 +387,7 @@ def scan_ammareal(conn, client, stats, found, market=None):
 
 
 # ---------- marché des spécialistes (viaLibri) ----------
-VIALIBRI_PER_RUN = 30           # fiches viaLibri lues par passage (Crawl-delay 2 s respecté)
+VIALIBRI_PER_RUN = 50           # fiches viaLibri lues par passage (Crawl-delay 2 s respecté)
 MARKET_MIN_EUR = 40.0           # en dessous, ce n'est pas un livre « recherché » pour nous
 MARKET_RATIO = 5.0              # le spécialiste doit afficher au moins 5 fois le prix du généraliste
 NOISE = STOP | {"edition", "originale", "first", "signed", "signe", "signee", "dedicace", "envoi", "auteur", "eo",
@@ -408,15 +408,28 @@ def collect_vialibri(conn, client, stats):
     if not source_available(conn, src):
         return
     state = cursor(conn, src, {}) or {}
-    day = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
+    yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
+    # Jour à lire : la veille en priorité ; une fois traitée, on remonte l'archive jour par jour
+    # (jusqu'à un an) pour constituer la base sans attendre.
+    if state.get("newest") != yesterday:
+        day, state = yesterday, {"newest": yesterday}
+    elif state.get("pos", 0) >= len(state.get("todo", [])):
+        prev = datetime.strptime(state["day"], "%Y-%m-%d") - timedelta(days=1)
+        oldest = datetime.now() - timedelta(days=365)
+        day = prev.strftime("%Y-%m-%d") if prev > oldest else None
+    else:
+        day = state["day"]
     rates = pricegap.eur_rates(conn)
+    if day is None:
+        return
     try:
         if state.get("day") != day:
             urls = vialibri.parse_sitemap(client.get(f"{vialibri.BASE}/sitemap-archive-{day}.xml").text)
             todo = [u for u in urls if vialibri.interesting(u)]
             # les mentions bibliophiliques d'abord
             todo.sort(key=lambda u: not vialibri.SIGNAL.search(u.rsplit("/", 1)[-1]))
-            state = {"day": day, "todo": todo, "pos": 0, "listed": len(urls)}
+            state = {"newest": state.get("newest", yesterday), "day": day, "todo": todo, "pos": 0,
+                     "listed": len(urls)}
         added = 0
         while state["pos"] < len(state["todo"]) and added < VIALIBRI_PER_RUN and client.time_left() > 25:
             url = state["todo"][state["pos"]]
