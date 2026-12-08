@@ -58,10 +58,13 @@ class EbayClient:
 
     def search(self, query: str | None, marketplace: str = "EBAY_FR", category_ids: str = "267",
                max_price: float | None = None, limit: int = 50, gtin: str | None = None,
-               deliver_to: str | None = None, sort: str | None = "newlyListed") -> list[dict]:
+               deliver_to: str | None = None, sort: str | None = "newlyListed",
+               sellers: list[str] | None = None, offset: int = 0) -> list[dict]:
         """gtin : recherche par ISBN (EAN-13). deliver_to : « FR » = seulement les annonces
         livrables en France, avec les frais de port calculés pour la France."""
         params = {"limit": str(limit)}
+        if offset:
+            params["offset"] = str(offset)
         if query:
             params["q"] = query
         if gtin:
@@ -76,6 +79,8 @@ class EbayClient:
             filters.append(f"priceCurrency:{CURRENCY.get(marketplace, 'EUR')}")
         if deliver_to:
             filters.append(f"deliveryCountry:{deliver_to}")
+        if sellers:
+            filters.append("sellers:{" + "|".join(sellers) + "}")
         if filters:
             params["filter"] = ",".join(filters)
         headers = {"Authorization": f"Bearer {self.token()}",

@@ -12,7 +12,7 @@ import logging
 import os
 import sys
 
-from . import db, intel, pricegap
+from . import db, fast, intel, pricegap
 from .commands import discover_chat_id, handle_updates
 from .config import Settings, load_yaml_searches
 from .notify import alert_buttons, format_alert
@@ -77,6 +77,22 @@ def run_intel(settings: Settings) -> int:
                   alerts_sent=stats["alerts"] + gstats["gap_alerts"])
     for e in errors:
         log.warning("Erreur : %s", e)
+    return 0
+
+
+def run_fast(settings: Settings) -> int:
+    """Passage rapide (quelques secondes) : Momox + boîte d'alertes e-mail, puis Telegram."""
+    conn = db.connect(settings.db_path)
+    tg, chat_id = None, None
+    if settings.telegram_token and not settings.dry_run:
+        tg = Telegram(settings.telegram_token)
+        chat_id = settings.telegram_chat_id or db.get_setting(conn, "telegram_chat_id")
+    try:
+        ebay = EbayClient(settings.ebay_client_id, settings.ebay_client_secret)
+    except EbayError:
+        ebay = None
+    stats = fast.run(conn, tg, chat_id, ebay=ebay, dry_run=settings.dry_run)
+    log.info("Sources rapides : %s", stats)
     return 0
 
 
@@ -192,6 +208,15 @@ def run(settings: Settings) -> int:
         log.exception("Comparateur d'écarts")
         errors.append(f"Comparateur d'écarts : {exc}")
 
+    # ---- Sources rapides : Momox (API eBay) + alertes e-mail Leboncoin / Chasse aux Livres ----
+    try:
+        fstats = fast.run(conn, tg, chat_id, ebay=ebay, dry_run=settings.dry_run)
+        errors.extend(fstats["errors"])
+        stats["alerts_sent"] += fstats["alerts"]
+    except Exception as exc:  # noqa: BLE001
+        log.exception("Sources rapides")
+        errors.append(f"Sources rapides : {exc}")
+
     db.set_setting(conn, "initialized", "1")
     status = "ok" if not errors else ("partial" if stats["searches_run"] else "error")
     db.finish_run(conn, run_id, status, errors=errors, **stats)
@@ -211,10 +236,14 @@ def main(argv=None) -> int:
     p.add_argument("--ecarts", action="store_true", help="Recontrôle tout de suite tous les écarts de prix")
     p.add_argument("--intel", action="store_true",
                    help="Base de connaissances + nouveaux stocks vendeurs + écarts (sans la chasse eBay)")
+    p.add_argument("--rapide", action="store_true",
+                   help="Seulement les sources rapides : Momox + alertes e-mail (Leboncoin, Chasse aux Livres)")
     args = p.parse_args(argv)
     settings = Settings.from_env()
     if args.dry_run:
         settings.dry_run = True
+    if args.rapide:
+        return run_fast(settings)
     if args.ecarts:
         settings.force_gaps = True
     if settings.ebay_client_id:

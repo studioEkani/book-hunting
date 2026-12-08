@@ -581,7 +581,8 @@ def discover_with_ebay(conn, ebay, pool, stats, found, rates=None):
 PRIO = {"P1": "🔴 P1 · opportunité forte", "P2": "🟠 P2 · opportunité intéressante",
         "P3": "🟡 P3 · titre recherché à petit prix, à vérifier"}
 SOURCE_NAME = {"ammareal": "Ammareal", "bouquinerie-du-sart": "Bouquinerie du Sart",
-               "bourse-aux-livres": "La Bourse aux Livres"}
+               "bourse-aux-livres": "La Bourse aux Livres", "momox": "Momox (sa boutique eBay)",
+               "leboncoin": "Leboncoin (ton alerte e-mail)", "chasse-aux-livres": "Chasse aux Livres (ton alerte)"}
 
 
 def format_alert(a: dict) -> str:
@@ -591,15 +592,26 @@ def format_alert(a: dict) -> str:
     lines = [f"<b>{PRIO.get(a['priority'], a['priority'])}</b>"
              + (" · 🆕 nouveau en stock" if a.get("new_stock") else ""),
              f"<b>{esc(title)}</b>", f"Auteur : {esc(author)}"]
-    if ref:
+    if ref and a["kind"] == "titre_ref":
+        ed = " · ".join(str(x) for x in (ref["publisher"], ref["year"], ref["format"]) if x)
+        lines += [f"Annonce : « {esc(o.get('title') or '')} »",
+                  f"Référence rapprochée : ISBN {ref['isbn']} · {esc(ed or 'édition non précisée')} "
+                  "(rapprochement par le titre : édition à confirmer)"]
+    elif ref:
         ed = " · ".join(str(x) for x in (ref["publisher"], ref["year"], ref["format"]) if x)
         lines += [f"ISBN : {ref['isbn']} (édition exacte : ISBN identique)", f"Édition : {esc(ed or 'non précisée')}"]
     elif o.get("isbn"):
         lines.append(f"ISBN : {o['isbn']}")
     lines += [f"Prix d'achat : <b>{o['price']:.2f} €</b> · {esc(o.get('condition') or 'état non précisé')}",
-              "Frais : port non inclus (à vérifier sur le site)"]
+              f"Frais : port inclus ({o['shipping']:.2f} € vers la France)" if o.get("shipping") is not None
+              else "Frais : port non inclus (à vérifier sur le site)"]
     mk = a.get("market")
-    if mk:
+    if a.get("value"):
+        lines += [f"Valeur de référence : médiane {a['value']:.2f} € sur {a['n_values']} prix affichés connus "
+                  "pour cette référence (eBay, Chasse aux Livres, tes saisies), pas des ventes conclues",
+                  f"<b>Marge nette possible : {pricegap.net_margin(a['value'], o['price']):.2f} €</b> SI c'est la "
+                  f"même édition (hypothèse {pricegap.RESALE_FEE_RATE:.0%} de frais de revente)"]
+    elif mk:
         lines += [f"Prix chez un spécialiste : {mk['price_eur']:.2f} € ({esc(mk['site'] or 'viaLibri')}"
                   f"{', ' + mk['country'] if mk['country'] else ''}) pour « {esc((mk['title'] or '')[:90])} »"
                   + (f", édition {mk['year']}" if mk["year"] else ""),
@@ -614,7 +626,9 @@ def format_alert(a: dict) -> str:
     else:
         lines += ["Prix comparables : pas encore assez d'offres mesurées",
                   "Marge : non calculable (aucune estimation inventée)"]
-    if a["kind"] == "marche_specialiste":
+    if a["kind"] == "titre_ref":
+        conf = "moyenne : titre et auteur identiques à une référence de la base, édition à confirmer"
+    elif a["kind"] == "marche_specialiste":
         conf = "faible à moyenne : rapprochement par titre et auteur, édition à confirmer"
     elif a["kind"] == "ecart":
         conf = "bonne : ISBN identique, écart mesuré"

@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "hunt = chasse normale · test-telegram = message de test · dry-run = sans Telegram"
+        description: "hunt = chasse normale · test-telegram = message de test · dry-run = sans Telegram · rapide-dry-run = Momox + e-mails, sans Telegram"
         type: choice
-        options: [hunt, test-telegram, dry-run]
+        options: [hunt, test-telegram, dry-run, rapide-dry-run]
         default: hunt
 
 permissions:
@@ -47,15 +47,18 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           EBAY_CLIENT_ID: ${{ secrets.EBAY_CLIENT_ID }}
           EBAY_CLIENT_SECRET: ${{ secrets.EBAY_CLIENT_SECRET }}
+          ALERTS_EMAIL: ${{ secrets.ALERTS_EMAIL }}
+          ALERTS_EMAIL_APP_PASSWORD: ${{ secrets.ALERTS_EMAIL_APP_PASSWORD }}
         run: |
           case "${{ inputs.mode || 'hunt' }}" in
             test-telegram) python -m bookhunting.main --test-telegram ;;
             dry-run)       python -m bookhunting.main --dry-run ;;
+            rapide-dry-run) python -m bookhunting.main --rapide --dry-run ;;
             *)             python -m bookhunting.main ;;
           esac
 
       - name: Sauvegarder la base sur la branche data
-        if: always() && inputs.mode != 'dry-run'
+        if: always() && inputs.mode != 'dry-run' && inputs.mode != 'rapide-dry-run'
         run: |
           [ -f data/bookhunting.db ] || exit 0
           # Un seul commit sur « data » (remplacé à chaque passage) : le repo reste léger.
