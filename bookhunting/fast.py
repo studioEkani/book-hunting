@@ -93,11 +93,14 @@ def scan_momox(conn, ebay, stats, found, refs, market):
     try:
         since = intel.cursor(conn, src)
         offers, newest = momox.fetch_new(ebay, since)
+        matched = 0
         for o in offers:
             a = judge(conn, o, refs, market)
             if a:
                 found.append(a)
-        stats["momox_seen"] = len(offers)
+            if refs.match(o["title"], o.get("author")) or (market.refs and market.match(o["title"], o.get("author"))):
+                matched += 1
+        stats["momox_seen"], stats["momox_matched"] = len(offers), matched
         row = intel.source_get(conn, src)
         intel.source_update(conn, src, method, status="ok", last_run=intel._ts(), last_ok=intel._ts(),
                             last_error=None, offers_total=(row["offers_total"] if row else 0) + len(offers),

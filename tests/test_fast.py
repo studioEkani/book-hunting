@@ -76,6 +76,10 @@ def test_classify_and_forwarded_mail():
 def test_momox_title_split():
     assert momox.split_title("Le château de ma mère de Pagnol, Marcel") == ("Le château de ma mère", "Marcel Pagnol")
     assert momox.split_title("Akira 1") == ("Akira 1", None)
+    assert momox.parse_listing_title("Dans les sables du Taklamakan de Sven Hedin | Livre | état très bon") == \
+        ("Dans les sables du Taklamakan", "Sven Hedin", "état très bon")
+    assert momox.parse_listing_title("Un jardin fruitier pour demain: Adapter son verger au... | Livre | état bon")[0] \
+        == "Un jardin fruitier pour demain: Adapter son verger"
 
 
 def market_db():

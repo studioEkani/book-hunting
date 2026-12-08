@@ -14,7 +14,19 @@ import re
 
 SELLERS = ["momox", "medimops_shop"]
 PAGE = 200
-PAGES_PER_RUN = 3               # 3 appels API par passage : 600 nouveautés au plus
+PAGES_PER_RUN = 15              # Momox met ~600 livres en ligne par quart d'heure sur eBay.fr (mesuré le
+                                # 8/12/2026) : 15 appels = 3 000 nouveautés, une heure couverte.
+
+
+def parse_listing_title(raw: str) -> tuple[str, str | None, str | None]:
+    """« Titre de Prénom Nom | Livre | état très bon » -> (titre, auteur, état).
+    Les titres longs sont tronqués par Momox (« ... ») : on retire le mot coupé."""
+    parts = [p.strip() for p in (raw or "").split(" | ")]
+    cond = next((p for p in parts[1:] if p.lower().startswith("état")), None)
+    title, author = split_title(parts[0])
+    if re.search(r"(\.\.\.|…)$", title):
+        title = re.sub(r"\s*\S*(\.\.\.|…)$", "", title)
+    return title, author, cond
 
 
 def split_title(raw: str) -> tuple[str, str | None]:
@@ -40,10 +52,10 @@ def fetch_new(ebay, since: str | None, pages: int = PAGES_PER_RUN) -> tuple[list
         for it in fresh:
             if it["price"] is None:
                 continue
-            title, author = split_title(it["title"])
+            title, author, cond = parse_listing_title(it["title"])
             out.append({"source": "momox", "offer_id": it["external_id"], "title": title, "author": author,
                         "price": round(it["price"] + (it.get("shipping") or 0), 2), "item_price": it["price"],
-                        "shipping": it.get("shipping"), "condition": it.get("condition"), "url": it["url"],
+                        "shipping": it.get("shipping"), "condition": cond or it.get("condition"), "url": it["url"],
                         "image_url": it.get("image_url"), "seller": it.get("seller"), "isbn": None,
                         "available": True, "listed_at": it.get("listed_at")})
             if (it.get("listed_at") or "") > (newest or ""):
