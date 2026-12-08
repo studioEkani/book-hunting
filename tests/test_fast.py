@@ -165,3 +165,17 @@ def test_auto_schedule(monkeypatch, tmp_path):
     main.run_auto(st)
     main.run_auto(st)
     assert calls == ["hunt", "intel", "rapide"]
+
+
+def test_leboncoin_forwarded_by_outlook_with_safelinks():
+    """Alerte Leboncoin transférée par une règle Outlook (Hotmail -> Gmail), liens réécrits."""
+    safe = LBC_HTML.replace('href="https://www.leboncoin.fr/ad/livres/2876549999"',
+                            'href="https://eur01.safelinks.protection.outlook.com/?url=https%3A%2F%2Fwww.leboncoin.fr'
+                            '%2Fad%2Flivres%2F2876549999&amp;data=05%7C02"')
+    fwd = ("<div>De : leboncoin &lt;noreply@leboncoin.fr&gt;<br>Envoyé : lundi 8 décembre 2026<br>"
+           "Objet : Nouvelles annonces</div>" + safe)
+    m = mail(fwd, "Aline <azn_ladylinoux@hotmail.fr>", "TR: Nouvelles annonces pour votre recherche")
+    assert mailalerts.classify(m) == "leboncoin"
+    ads = mailalerts.parse_leboncoin(mailalerts.html_of(m))
+    assert [a["offer_id"] for a in ads] == ["2876543210", "2876549999"]
+    assert ads[1]["url"] == "https://www.leboncoin.fr/ad/livres/2876549999"
