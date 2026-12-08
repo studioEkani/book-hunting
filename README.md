@@ -15,19 +15,25 @@ Recherches (YAML + Telegram) → API eBay Browse → normalisation → dédoublo
 | **Python** | tout le code | gratuit, lisible, la référence pour la data |
 | **API eBay Browse** | source V1 | accès officiel et gratuit (5 000 appels/jour), pas de scraping |
 | **SQLite** | base MASTER | un seul fichier, zéro serveur |
-| **GitHub Actions** | planification | tourne toutes les heures, même PC éteint, gratuit (≈720 min/mois sur 2 000 offertes, le reste pour la veille multisource) |
+| **GitHub Actions** | planification | `bot.yml` toutes les 5 min, même PC éteint ; dépôt public = minutes gratuites illimitées |
 | **Bot Telegram existant** | alertes + commandes | API HTTP simple, notifications push sur ton téléphone |
 
 ### Où sont les données ?
 - `config/searches.yaml` : les recherches de départ (« graines »).
-- La base `bookhunting.db` est sauvegardée sur la branche **`data`** après chaque passage,
-  plus une copie de secours quotidienne dans *Actions → Artifacts* (14 jours).
+- La base `bookhunting.db` est sauvegardée **chiffrée** (AES-256, `bookhunting.db.enc`) sur la branche
+  **`data`** après chaque passage, plus une copie de secours chiffrée quotidienne (*Actions → Artifacts*, 14 jours).
+  Clé : le secret `DB_KEY` s'il existe, sinon `TELEGRAM_BOT_TOKEN`. **Si tu changes un jour le token
+  Telegram, crée d'abord un secret `DB_KEY` contenant l'ANCIEN token**, sinon la base devient illisible
+  (le bot s'arrête alors sans rien écraser).
+- Rythme (`bot.yml`, toutes les 5 min) : Momox + alertes e-mail + commandes Telegram à chaque passage,
+  chasse eBay toutes les heures, intelligence toutes les 2 h.
 - Les tables distinguent **œuvre** (`works`), **édition** (`editions`), **annonce** (`listings`)
   et **exemplaire acheté** (`acquisitions`). `price_history` sépare les prix *affichés* des prix *réalisés*.
 
 ### Les secrets
 Jamais dans le code. Dans *Settings → Secrets and variables → Actions* :
-`TELEGRAM_BOT_TOKEN`, `EBAY_CLIENT_ID`, `EBAY_CLIENT_SECRET`, et en option `TELEGRAM_CHAT_ID`
+`TELEGRAM_BOT_TOKEN`, `EBAY_CLIENT_ID`, `EBAY_CLIENT_SECRET`, `ALERTS_EMAIL` et
+`ALERTS_EMAIL_APP_PASSWORD` (boîte Gmail des alertes, libellé `BookHunting`), et en option `TELEGRAM_CHAT_ID`
 (sinon il est détecté quand tu envoies `/start` au bot).
 
 ## Scoring
@@ -44,8 +50,8 @@ La **valeur marchande** reste « non documentée » tant qu'aucune vente réalis
 `/aide` · `/recherches` · `/wishlist` · `/ajouter nom | requête | budget | catégorie` · `/supprimer id`
 · `/budget id montant` · `/pause id` · `/reprendre id` · `/dernieres` · `/achete id [prix]` · `/ignorer id` · `/maintenant`
 
-Le bot tourne par passages (toutes les heures) : le bouton **Ouvrir l'annonce** est instantané, les autres
-boutons et commandes sont traités au passage suivant. Pour forcer un passage : *Actions → BOOK HUNTING → Run workflow*.
+Le bot tourne par passages (toutes les 5 min) : le bouton **Ouvrir l'annonce** est instantané, les autres
+boutons et commandes sont traités au passage suivant. Pour forcer un passage : *Actions → BOOK HUNTING · automatique → Run workflow*.
 
 ## Lancer en local (optionnel)
 ```powershell

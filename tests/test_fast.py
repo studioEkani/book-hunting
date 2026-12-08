@@ -152,3 +152,16 @@ def test_cal_command_format():
     conn = db.connect(":memory:")
     assert "Format" in pricegap.cal_price(conn, "pas de prix")
     assert "85.00 €" in pricegap.cal_price(conn, "9782505011002 85")
+
+
+def test_auto_schedule(monkeypatch, tmp_path):
+    from bookhunting import main
+    from bookhunting.config import Settings
+    calls = []
+    monkeypatch.setattr(main, "run", lambda s: calls.append("hunt"))
+    monkeypatch.setattr(main, "run_fast", lambda s: calls.append("rapide"))
+    monkeypatch.setattr(main, "run_intel", lambda s: calls.append("intel"))
+    st = Settings(db_path=tmp_path / "b.db")
+    main.run_auto(st)
+    main.run_auto(st)
+    assert calls == ["hunt", "intel", "rapide"]

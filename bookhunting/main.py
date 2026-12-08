@@ -27,7 +27,7 @@ FIRST_RUN_MAX_ALERTS = 5         # au tout premier passage, seulement le meilleu
 
 def actions_url() -> str:
     repo = os.getenv("GITHUB_REPOSITORY")
-    return f"https://github.com/{repo}/actions/workflows/hunt.yml" if repo else ""
+    return f"https://github.com/{repo}/actions/workflows/bot.yml" if repo else ""
 
 
 def test_telegram(settings: Settings) -> int:
@@ -87,12 +87,52 @@ def run_fast(settings: Settings) -> int:
     if settings.telegram_token and not settings.dry_run:
         tg = Telegram(settings.telegram_token)
         chat_id = settings.telegram_chat_id or db.get_setting(conn, "telegram_chat_id")
+        if chat_id:
+            try:                         # tes commandes Telegram sont traitées à chaque passage (5 min)
+                handle_updates(tg, conn, chat_id, actions_url())
+            except TelegramError as exc:
+                log.warning("Commandes Telegram : %s", exc)
     try:
         ebay = EbayClient(settings.ebay_client_id, settings.ebay_client_secret)
     except EbayError:
         ebay = None
     stats = fast.run(conn, tg, chat_id, ebay=ebay, dry_run=settings.dry_run)
     log.info("Sources rapides : %s", stats)
+    return 0
+
+
+HUNT_EVERY_MIN = 55              # chasse eBay par mots-clés : ~1 fois par heure
+INTEL_EVERY_MIN = 115            # base de connaissances + stocks vendeurs : ~toutes les 2 h
+
+
+def _minutes_since(conn, key) -> float:
+    from datetime import datetime, timezone
+    last = db.get_setting(conn, key)
+    if not last:
+        return 1e9
+    then = datetime.strptime(last, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - then).total_seconds() / 60
+
+
+def run_auto(settings: Settings) -> int:
+    """Un seul workflow toutes les 5 min (une seule écriture de la base à la fois) :
+    les sources rapides à chaque passage, les passages longs quand leur heure est venue."""
+    conn = db.connect(settings.db_path)
+    steps = []
+    if _minutes_since(conn, "last_hunt") >= HUNT_EVERY_MIN:
+        db.set_setting(conn, "last_hunt", db.now())
+        steps.append(("Chasse eBay (horaire) + sources rapides", run))   # run inclut les sources rapides
+    else:
+        steps.append(("Sources rapides", run_fast))
+    if _minutes_since(conn, "last_intel") >= INTEL_EVERY_MIN:
+        db.set_setting(conn, "last_intel", db.now())
+        steps.append(("Intelligence (toutes les 2 h)", run_intel))
+    for name, step in steps:
+        log.info("== %s ==", name)
+        try:
+            step(settings)
+        except Exception:  # noqa: BLE001 - une étape en panne n'empêche pas les suivantes
+            log.exception("Étape « %s » en erreur", name)
     return 0
 
 
@@ -236,21 +276,21 @@ def main(argv=None) -> int:
     p.add_argument("--ecarts", action="store_true", help="Recontrôle tout de suite tous les écarts de prix")
     p.add_argument("--intel", action="store_true",
                    help="Base de connaissances + nouveaux stocks vendeurs + écarts (sans la chasse eBay)")
+    p.add_argument("--auto", action="store_true",
+                   help="Passage planifié toutes les 5 min : sources rapides à chaque fois, chasse eBay "
+                        "toutes les heures, intelligence toutes les 2 h")
     p.add_argument("--rapide", action="store_true",
                    help="Seulement les sources rapides : Momox + alertes e-mail (Leboncoin, Chasse aux Livres)")
     args = p.parse_args(argv)
     settings = Settings.from_env()
     if args.dry_run:
         settings.dry_run = True
+    if args.auto:
+        return run_auto(settings)
     if args.rapide:
         return run_fast(settings)
     if args.ecarts:
         settings.force_gaps = True
-    if settings.ebay_client_id:
-        # Diagnostic sans fuite : l'App ID n'est pas secret, du Cert ID on ne montre que la forme.
-        sec = settings.ebay_client_secret
-        log.info("eBay App ID : %s… · Cert ID : %s, %d caractères",
-                 settings.ebay_client_id[:22], "commence par PRD-" if sec.startswith("PRD-") else "ne commence PAS par PRD-", len(sec))
     try:
         if args.test_telegram:
             return test_telegram(settings)
