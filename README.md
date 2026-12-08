@@ -1,0 +1,63 @@
+# BOOK HUNTING
+
+Bot de veille qui repère des livres, mangas, BD et comics rares ou sous-évalués et t'alerte sur Telegram.
+**Aucun achat automatique** : le bot te prévient, c'est toi qui décides.
+
+## Comment ça marche (V1)
+
+```
+Recherches (YAML + Telegram) → API eBay Browse → normalisation → dédoublonnage SQLite
+→ scoring P1–P4 → alerte Telegram (photo, prix, coût total, justification, lien)
+```
+
+| Brique | Rôle | Pourquoi ce choix |
+|---|---|---|
+| **Python** | tout le code | gratuit, lisible, la référence pour la data |
+| **API eBay Browse** | source V1 | accès officiel et gratuit (5 000 appels/jour), pas de scraping |
+| **SQLite** | base MASTER | un seul fichier, zéro serveur |
+| **GitHub Actions** | planification | tourne toutes les 30 min, même PC éteint, gratuit (≈1 500 min/mois sur 2 000 offertes) |
+| **Bot Telegram existant** | alertes + commandes | API HTTP simple, notifications push sur ton téléphone |
+
+### Où sont les données ?
+- `config/searches.yaml` : les recherches de départ (« graines »).
+- La base `bookhunting.db` est sauvegardée sur la branche **`data`** après chaque passage,
+  plus une copie de secours quotidienne dans *Actions → Artifacts* (14 jours).
+- Les tables distinguent **œuvre** (`works`), **édition** (`editions`), **annonce** (`listings`)
+  et **exemplaire acheté** (`acquisitions`). `price_history` sépare les prix *affichés* des prix *réalisés*.
+
+### Les secrets
+Jamais dans le code. Dans *Settings → Secrets and variables → Actions* :
+`TELEGRAM_BOT_TOKEN`, `EBAY_CLIENT_ID`, `EBAY_CLIENT_SECRET`, et en option `TELEGRAM_CHAT_ID`
+(sinon il est détecté quand tu envoies `/start` au bot).
+
+## Scoring
+Le texte de l'annonce est passé dans des **regex** qui reconnaissent les mentions bibliophiliques,
+leurs abréviations et fautes courantes (EO, *edition orginale*, *dédicasse*, tirage de tête, numéroté,
+1er tirage, série complète, lots à trier…). Les fac-similés, rééditions et ebooks sont pénalisés.
+Wishlist = +30. Dépassement de budget = −40.
+
+- **P1** ≥ 70 : opportunité forte · **P2** ≥ 45 · **P3** ≥ 25 · **P4** : wishlist mais infos insuffisantes (pas d'alerte)
+
+La **valeur marchande** reste « non documentée » tant qu'aucune vente réalisée n'est comparée : le bot n'invente aucune estimation.
+
+## Commandes Telegram
+`/aide` · `/recherches` · `/wishlist` · `/ajouter nom | requête | budget | catégorie` · `/supprimer id`
+· `/budget id montant` · `/pause id` · `/reprendre id` · `/dernieres` · `/achete id [prix]` · `/ignorer id` · `/maintenant`
+
+Le bot tourne par passages (30 min) : le bouton **Ouvrir l'annonce** est instantané, les autres
+boutons et commandes sont traités au passage suivant. Pour forcer un passage : *Actions → BOOK HUNTING → Run workflow*.
+
+## Lancer en local (optionnel)
+```powershell
+python -m venv .venv
+.\.venv\Scripts\pip install -r requirements.txt
+copy .env.example .env   # puis remplis tes clés dans .env (jamais commité)
+.\.venv\Scripts\python -m bookhunting.main --test-telegram
+.\.venv\Scripts\python -m bookhunting.main --dry-run
+.\.venv\Scripts\python -m pytest
+```
+
+## Feuille de route
+1. ✅ Bot Telegram existant réutilisé · 2. ✅ eBay API · 3–5. ✅ filtrage, alertes, SQLite, dédoublonnage
+6. 🔜 comparaison avec les ventes réalisées · enrichissement BnF / Open Library (découverte autonome de références)
+7. ✅ GitHub Actions · 8. 🔜 hub d'alertes e-mail (Leboncoin, Vinted, Catawiki, AbeBooks… via leurs alertes natives)

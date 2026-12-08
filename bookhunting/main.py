@@ -1,0 +1,165 @@
+"""Point d'entrée : python -m bookhunting.main [--test-telegram] [--dry-run]
+
+Pipeline d'une exécution :
+commandes Telegram -> recherches actives -> collecte eBay -> normalisation
+-> dédoublonnage (SQLite) -> scoring -> alertes -> journal de l'exécution.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sys
+
+from . import db
+from .commands import discover_chat_id, handle_updates
+from .config import Settings, load_yaml_searches
+from .notify import alert_buttons, format_alert
+from .scoring import assess
+from .sources.ebay import EbayClient, EbayError
+from .telegram import Telegram, TelegramError
+
+log = logging.getLogger("bookhunting")
+MAX_ALERTS_PER_RUN = 25          # garde-fou anti-spam
+FIRST_RUN_MAX_ALERTS = 5         # au tout premier passage, seulement le meilleur
+
+
+def actions_url() -> str:
+    repo = os.getenv("GITHUB_REPOSITORY")
+    return f"https://github.com/{repo}/actions/workflows/hunt.yml" if repo else ""
+
+
+def test_telegram(settings: Settings) -> int:
+    tg = Telegram(settings.telegram_token)
+    me = tg.get_me()
+    log.info("Bot connecté : @%s (%s)", me.get("username"), me.get("first_name"))
+    conn = db.connect(settings.db_path)
+    chat_id = settings.telegram_chat_id or discover_chat_id(tg, conn)
+    if not chat_id:
+        log.error("Aucun chat trouvé : envoie /start à @%s puis relance.", me.get("username"))
+        return 2
+    tg.send_text(chat_id, "✅ <b>BOOK HUNTING</b> est connecté à ton bot. Tape /aide pour voir les commandes.")
+    log.info("Message de test envoyé.")
+    return 0
+
+
+def run(settings: Settings) -> int:
+    conn = db.connect(settings.db_path)
+    run_id = db.start_run(conn)
+    stats = {"searches_run": 0, "items_seen": 0, "new_listings": 0, "alerts_sent": 0}
+    errors: list[str] = []
+
+    _, specs = load_yaml_searches(settings.searches_path)
+    db.sync_yaml_searches(conn, specs)
+
+    tg, chat_id = None, None
+    if settings.telegram_token and not settings.dry_run:
+        tg = Telegram(settings.telegram_token)
+        try:
+            chat_id = settings.telegram_chat_id or discover_chat_id(tg, conn)
+            if chat_id:
+                n = handle_updates(tg, conn, chat_id, actions_url())
+                log.info("%d commande(s) Telegram traitée(s)", n)
+            else:
+                errors.append("Chat Telegram inconnu : envoie /start au bot")
+        except TelegramError as exc:
+            errors.append(f"Telegram : {exc}")
+
+    first_run = db.get_setting(conn, "initialized") is None
+    ebay = EbayClient(settings.ebay_client_id, settings.ebay_client_secret)
+    to_alert = []
+    for s in db.active_searches(conn):
+        search = dict(s)
+        # Premier passage d'une recherche : ses résultats existants servent de « base ».
+        # On ne signale que les P1 (3 max) pour éviter une avalanche d'alertes.
+        baseline_key = f"baselined:{search['id']}"
+        baseline = first_run or db.get_setting(conn, baseline_key) is None
+        baseline_count = 0
+        for mkt in json.loads(search["marketplaces"]):
+            try:
+                items = ebay.search(search["query"], mkt, search["ebay_category_ids"], search["max_price"])
+            except EbayError as exc:
+                errors.append(str(exc))
+                log.error("%s", exc)
+                continue
+            stats["searches_run"] += 1
+            db.set_setting(conn, baseline_key, "1")
+            for item in items:
+                if not item["external_id"]:
+                    continue
+                stats["items_seen"] += 1
+                item["category"] = search["category"]
+                item["search_name"] = search["name"]
+                lid, state, old_price = db.upsert_listing(conn, item)
+                if state == "new":
+                    stats["new_listings"] += 1
+                a = assess(item, search)
+                if state in ("new", "price_drop") and a.priority:
+                    db.set_listing_score(conn, lid, a.priority, a.score, a.reasons)
+                listing = db.get_listing(conn, lid)
+                if listing["status"] in ("ignored", "bought"):
+                    continue
+                if state == "new" and baseline:
+                    if a.priority == "P1" and baseline_count < 3:
+                        baseline_count += 1
+                        to_alert.append((a.score, lid, item, search, a, "new", None))
+                elif state == "new" and a.priority in ("P1", "P2", "P3"):
+                    to_alert.append((a.score, lid, item, search, a, "new", None))
+                elif (state == "price_drop" and a.priority in ("P1", "P2", "P3")
+                      and db.already_alerted(conn, lid, "new")):
+                    to_alert.append((a.score, lid, item, search, a, "price_drop", old_price))
+    log.info("eBay : %d appel(s) API", ebay.calls)
+
+    # Dédoublonnage inter-recherches : une annonce trouvée par 2 recherches = 1 alerte
+    seen_ids, queue = set(), []
+    for entry in sorted(to_alert, key=lambda e: -e[0]):
+        if entry[1] not in seen_ids:
+            seen_ids.add(entry[1])
+            queue.append(entry)
+    limit = FIRST_RUN_MAX_ALERTS if first_run else MAX_ALERTS_PER_RUN
+    if len(queue) > limit:
+        log.info("%d alertes candidates, envoi limité aux %d meilleures", len(queue), limit)
+        queue = queue[:limit]
+
+    for score, lid, item, search, a, kind, old_price in queue:
+        text = f"#{lid} · " + format_alert(item, search, a, kind, old_price)
+        if tg and chat_id:
+            try:
+                msg = tg.send_alert(chat_id, text, item.get("image_url"), alert_buttons(lid, item["url"]))
+                db.record_alert(conn, lid, kind, a.priority, msg.get("message_id"))
+                stats["alerts_sent"] += 1
+            except TelegramError as exc:
+                errors.append(f"Alerte #{lid} : {exc}")
+        else:
+            print("-" * 60 + "\n" + text)
+
+    db.set_setting(conn, "initialized", "1")
+    status = "ok" if not errors else ("partial" if stats["searches_run"] else "error")
+    db.finish_run(conn, run_id, status, errors=errors, **stats)
+    log.info("Exécution %s : %s", status, stats)
+    for e in errors:
+        log.warning("Erreur : %s", e)
+    return 0 if status != "error" else 1
+
+
+def main(argv=None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    p = argparse.ArgumentParser(description="BOOK HUNTING")
+    p.add_argument("--test-telegram", action="store_true", help="Vérifie le bot et envoie un message de test")
+    p.add_argument("--dry-run", action="store_true", help="N'envoie rien sur Telegram, affiche les alertes")
+    args = p.parse_args(argv)
+    settings = Settings.from_env()
+    if args.dry_run:
+        settings.dry_run = True
+    try:
+        if args.test_telegram:
+            return test_telegram(settings)
+        return run(settings)
+    except (TelegramError, EbayError) as exc:
+        log.error("%s", exc)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

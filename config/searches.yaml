@@ -1,0 +1,46 @@
+# Recherches de départ (graines). Elles sont copiées dans la base au premier passage.
+# Ensuite, tu les gères depuis Telegram (/budget, /pause, /ajouter...) : la base fait foi.
+#
+# mode: wishlist     -> ouvrages / auteurs que tu cherches (bonus de score)
+# mode: opportunity  -> chasse large : mentions bibliophiliques, fautes, lots
+# Syntaxe eBay : (a, b) = a OU b.
+
+defaults:
+  marketplaces: [EBAY_FR]
+  ebay_category_ids: "267"   # Livres, BD, revues
+  max_price: 150
+
+searches:
+  # ---------- MODE 2 : OPPORTUNITY HUNTING ----------
+  - name: Livres signés / envois
+    query: (dédicacé, dédicace, "envoi autographe", signé, dedicace)
+    category: Livre
+  - name: Tirages de tête
+    query: ("tirage de tête", "grand papier", "sur japon", "sur vélin", "pur fil", numéroté)
+    category: Livre
+  - name: Éditions originales (fautes incluses)
+    query: ("édition originale", "edition originale", "edition orginale", "e.o.", "ed. originale")
+    category: Livre
+  - name: BD EO et 1ers tirages
+    query: bd ("eo", "édition originale", "1er tirage", "premier tirage", "tirage limité")
+    category: BD
+  - name: BD dédicacées / dessins
+    query: bd (dédicace, dédicacée, "dessin original", "ex-libris signé")
+    category: BD
+  - name: Mangas épuisés / collector
+    query: manga (épuisé, collector, coffret, "édition limitée", "first print", "1ère édition")
+    category: Manga
+  - name: Mangas séries complètes
+    query: manga ("série complète", intégrale, "tomes 1 à", "lot complet")
+    category: Manga
+  - name: Livres photo & catalogues
+    query: (photobook, "livre photo", monographie, "catalogue d'exposition") (signé, épuisé, "first edition", "édition originale")
+    category: Livre
+  - name: Lots à trier / successions
+    query: (lot, carton, succession, débarras) ("livres anciens", "bd anciennes", "vieux livres")
+    category: Livre
+    max_price: 60
+
+  # ---------- MODE 1 : WISHLIST (exemples, à remplacer par les tiens) ----------
+  # Ajoute tes propres recherches depuis Telegram :
+  #   /ajouter Akira Glénat EO | akira glenat | 80 | Manga
