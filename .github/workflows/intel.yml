@@ -1,0 +1,67 @@
+name: BOOK HUNTING · intelligence
+
+# Base de connaissances (Chasse aux Livres) + nouveaux stocks vendeurs (Ammareal,
+# Bouquinerie du Sart, Bourse aux Livres) + écarts de prix. Toutes les 2 h :
+# assez pour voir passer les nouveautés, sans épuiser les minutes gratuites.
+on:
+  schedule:
+    - cron: "22 */2 * * *"
+  push:                            # test réel à blanc (dry-run, sans Telegram ni sauvegarde) sur la branche de dev
+    branches: [claude/project-thread-02fku5]
+    paths: [bookhunting/**, .github/workflows/intel.yml]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "intel = normal · dry-run = sans Telegram ni sauvegarde"
+        type: choice
+        options: [intel, dry-run]
+        default: intel
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bookhunting               # même file que la chasse : une seule écriture de la base à la fois
+  cancel-in-progress: false
+
+jobs:
+  intel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Récupérer la base depuis la branche data
+        run: |
+          mkdir -p data
+          if git fetch --depth 1 origin data 2>/dev/null; then
+            git show origin/data:bookhunting.db > data/bookhunting.db && echo "Base restaurée"
+          fi
+      - name: Intelligence
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          EBAY_CLIENT_ID: ${{ secrets.EBAY_CLIENT_ID }}
+          EBAY_CLIENT_SECRET: ${{ secrets.EBAY_CLIENT_SECRET }}
+          GOOGLE_BOOKS_API_KEY: ${{ secrets.GOOGLE_BOOKS_API_KEY }}
+          INTEL_TIME_BUDGET: "240"
+        run: |
+          if [ "${{ inputs.mode }}" = "dry-run" ] || [ "${{ github.event_name }}" = "push" ]; then
+            python -m bookhunting.main --intel --dry-run
+          else
+            python -m bookhunting.main --intel
+          fi
+      - name: Sauvegarder la base sur la branche data
+        if: always() && inputs.mode != 'dry-run' && github.event_name != 'push'
+        run: |
+          [ -f data/bookhunting.db ] || exit 0
+          tmp=$(mktemp -d) && cp data/bookhunting.db "$tmp/" && cd "$tmp"
+          git init -q -b data
+          git config user.name "bookhunting-bot"
+          git config user.email "bookhunting-bot@users.noreply.github.com"
+          git add bookhunting.db && git commit -qm "Base au $(date -u +%FT%TZ)"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" data

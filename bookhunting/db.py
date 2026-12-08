@@ -121,6 +121,126 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT
 );
+
+-- ===== Écarts de prix entre plateformes (pricegap.py) =====
+CREATE TABLE IF NOT EXISTS price_watches (
+    id INTEGER PRIMARY KEY,
+    key TEXT NOT NULL UNIQUE,        -- isbn:978... ou q:texte plié
+    isbn TEXT,
+    query TEXT,
+    label TEXT NOT NULL,
+    min_gap_pct REAL NOT NULL DEFAULT 40,
+    min_gap_eur REAL NOT NULL DEFAULT 10,
+    active INTEGER NOT NULL DEFAULT 1,
+    origin TEXT NOT NULL DEFAULT 'telegram',   -- telegram | alerte | auto
+    listing_id INTEGER,
+    created_at TEXT NOT NULL,
+    last_checked TEXT
+);
+
+CREATE TABLE IF NOT EXISTS price_offers (
+    id INTEGER PRIMARY KEY,
+    watch_id INTEGER NOT NULL REFERENCES price_watches(id) ON DELETE CASCADE,
+    source TEXT NOT NULL,            -- ebay:EBAY_DE, googlebooks, manuel:chasse-aux-livres...
+    offer_id TEXT NOT NULL,
+    title TEXT,
+    url TEXT,
+    image_url TEXT,
+    price REAL,
+    shipping REAL,
+    currency TEXT,
+    total_eur REAL,                  -- prix + port, converti en euros
+    condition TEXT,
+    kind TEXT NOT NULL DEFAULT 'affiche',   -- affiche | neuf | manuel
+    active INTEGER NOT NULL DEFAULT 1,      -- 0 = plus vue au dernier contrôle
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL,
+    UNIQUE(watch_id, source, offer_id)
+);
+
+CREATE TABLE IF NOT EXISTS price_gaps (
+    id INTEGER PRIMARY KEY,
+    watch_id INTEGER NOT NULL REFERENCES price_watches(id) ON DELETE CASCADE,
+    computed_at TEXT NOT NULL,
+    n_offers INTEGER NOT NULL,
+    cheapest_offer_id INTEGER REFERENCES price_offers(id),
+    cheapest_total REAL,
+    reference_kind TEXT,             -- mediane_prix_affiches
+    reference_value REAL,
+    new_price REAL,                  -- prix neuf (Google Books), pour info
+    gap_eur REAL,
+    gap_pct REAL,
+    priority TEXT,                   -- P1 | P2 | NULL (pas d'alerte)
+    alerted INTEGER NOT NULL DEFAULT 0,
+    telegram_message_id INTEGER
+);
+
+-- ===== Intelligence bibliographique (base de connaissances + vendeurs) =====
+CREATE TABLE IF NOT EXISTS book_refs (
+    isbn TEXT PRIMARY KEY,           -- ISBN-13 = identifiant de l'édition exacte
+    title TEXT,
+    author TEXT,
+    publisher TEXT,
+    year INTEGER,
+    format TEXT,
+    category TEXT,                   -- Livre, Manga, BD, Comics
+    signal TEXT NOT NULL,            -- recherche (Perles rares) | bonne_affaire
+    best_rank INTEGER,               -- meilleur rang observé dans une liste « plus recherchés »
+    lists TEXT,                      -- JSON : listes où la référence apparaît
+    publisher_price REAL,            -- prix éditeur (fiche), pas une valeur de marché
+    source_url TEXT,                 -- fiche Chasse aux Livres
+    authority_links TEXT,            -- JSON : BnF, IdRef, ISNI de l'auteur
+    series TEXT,
+    image_url TEXT,
+    details_fetched INTEGER NOT NULL DEFAULT 0,
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ref_rank_history (
+    id INTEGER PRIMARY KEY,
+    isbn TEXT NOT NULL,
+    list_path TEXT NOT NULL,
+    rank INTEGER,
+    seen_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS shop_stock (
+    id INTEGER PRIMARY KEY,
+    source TEXT NOT NULL,            -- ammareal | bouquinerie-du-sart | bourse-aux-livres
+    isbn TEXT NOT NULL,
+    url TEXT,
+    title TEXT,
+    price REAL,
+    condition TEXT,
+    in_stock INTEGER NOT NULL DEFAULT 1,
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL,
+    UNIQUE(source, isbn, url)
+);
+
+CREATE TABLE IF NOT EXISTS source_state (
+    source TEXT PRIMARY KEY,
+    method TEXT,
+    status TEXT,                     -- ok | bloque | erreur | jamais
+    last_run TEXT,
+    last_ok TEXT,
+    last_error TEXT,
+    blocked_until TEXT,
+    refs_total INTEGER DEFAULT 0,
+    offers_total INTEGER DEFAULT 0,
+    cursor TEXT
+);
+
+CREATE TABLE IF NOT EXISTS intel_alerts (
+    id INTEGER PRIMARY KEY,
+    key TEXT NOT NULL UNIQUE,        -- dédoublonnage : source + offre
+    kind TEXT NOT NULL,              -- ecart | reference_bas_prix | decouverte
+    priority TEXT,
+    isbn TEXT,
+    telegram_message_id INTEGER,
+    sent_at TEXT NOT NULL
+);
 """
 
 

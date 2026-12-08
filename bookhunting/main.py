@@ -12,7 +12,7 @@ import logging
 import os
 import sys
 
-from . import db
+from . import db, intel, pricegap
 from .commands import discover_chat_id, handle_updates
 from .config import Settings, load_yaml_searches
 from .notify import alert_buttons, format_alert
@@ -41,6 +41,37 @@ def test_telegram(settings: Settings) -> int:
         return 2
     tg.send_text(chat_id, "✅ <b>BOOK HUNTING</b> est connecté à ton bot. Tape /aide pour voir les commandes.")
     log.info("Message de test envoyé.")
+    return 0
+
+
+def run_intel(settings: Settings) -> int:
+    """Passage « intelligence » : base de connaissances + nouveaux stocks vendeurs + écarts."""
+    conn = db.connect(settings.db_path)
+    run_id = db.start_run(conn)
+    tg, chat_id = None, None
+    if settings.telegram_token and not settings.dry_run:
+        tg = Telegram(settings.telegram_token)
+        chat_id = settings.telegram_chat_id or db.get_setting(conn, "telegram_chat_id")
+    errors = []
+    try:
+        ebay = EbayClient(settings.ebay_client_id, settings.ebay_client_secret)
+    except EbayError as exc:
+        ebay = None
+        errors.append(f"eBay indisponible pour les comparaisons : {exc}")
+    stats = intel.run(conn, tg, chat_id, time_budget=settings.intel_time_budget, ebay=ebay)
+    log.info("Intelligence : %s", {k: v for k, v in stats.items() if k != "errors"})
+    errors += list(stats["errors"])
+    # Moteur A : les références sont comparées sur eBay par ISBN (si les clés eBay marchent)
+    gstats = pricegap.run(conn, ebay, tg, chat_id, force=settings.force_gaps,
+                          gbooks_key=settings.google_books_key)
+    errors.extend(gstats.pop("errors"))
+    log.info("Écarts de prix : %s", gstats)
+    status = "ok" if not errors else "partial"
+    db.finish_run(conn, run_id, status, errors=errors, searches_run=0,
+                  items_seen=stats["offers_seen"], new_listings=stats["refs_new"],
+                  alerts_sent=stats["alerts"] + gstats["gap_alerts"])
+    for e in errors:
+        log.warning("Erreur : %s", e)
     return 0
 
 
@@ -140,6 +171,22 @@ def run(settings: Settings) -> int:
         else:
             print("-" * 60 + "\n" + text)
 
+    # ---- Écarts de prix entre plateformes ----
+    # Les annonces P1/P2 qui citent un ISBN sont comparées automatiquement.
+    for score, lid, item, search, a, kind, old_price in queue:
+        isbn = pricegap.find_isbn(item.get("title", ""))
+        if isbn and a.priority in ("P1", "P2"):
+            pricegap.add_watch(conn, isbn, origin="auto", listing_id=lid, label=item["title"][:120])
+    try:
+        gstats = pricegap.run(conn, ebay, tg, chat_id, force=settings.force_gaps,
+                              gbooks_key=settings.google_books_key)
+        errors.extend(gstats.pop("errors"))
+        stats["alerts_sent"] += gstats["gap_alerts"]
+        log.info("Écarts de prix : %s", gstats)
+    except Exception as exc:  # le comparateur ne doit jamais casser la chasse
+        log.exception("Comparateur d'écarts")
+        errors.append(f"Comparateur d'écarts : {exc}")
+
     db.set_setting(conn, "initialized", "1")
     status = "ok" if not errors else ("partial" if stats["searches_run"] else "error")
     db.finish_run(conn, run_id, status, errors=errors, **stats)
@@ -156,10 +203,15 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="BOOK HUNTING")
     p.add_argument("--test-telegram", action="store_true", help="Vérifie le bot et envoie un message de test")
     p.add_argument("--dry-run", action="store_true", help="N'envoie rien sur Telegram, affiche les alertes")
+    p.add_argument("--ecarts", action="store_true", help="Recontrôle tout de suite tous les écarts de prix")
+    p.add_argument("--intel", action="store_true",
+                   help="Base de connaissances + nouveaux stocks vendeurs + écarts (sans la chasse eBay)")
     args = p.parse_args(argv)
     settings = Settings.from_env()
     if args.dry_run:
         settings.dry_run = True
+    if args.ecarts:
+        settings.force_gaps = True
     if settings.ebay_client_id:
         # Diagnostic sans fuite : l'App ID n'est pas secret, du Cert ID on ne montre que la forme.
         sec = settings.ebay_client_secret
@@ -168,6 +220,8 @@ def main(argv=None) -> int:
     try:
         if args.test_telegram:
             return test_telegram(settings)
+        if args.intel:
+            return run_intel(settings)
         return run(settings)
     except Exception as exc:  # noqa: BLE001 - on journalise tout, sans faire échouer le workflow
         log.exception("Erreur inattendue : %s", exc)

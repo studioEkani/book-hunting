@@ -1,0 +1,515 @@
+"""Écarts de prix entre plateformes : le cœur « achat-revente » de BOOK HUNTING.
+
+Principe, pour chaque ouvrage suivi (ISBN ou requête texte) :
+1. on collecte les offres en cours sur les sources lisibles légalement
+   (eBay dans 7 pays via l'API officielle, prix neuf Google Books, prix que tu
+   saisis à la main depuis Chasse aux Livres, Vinted, une brocante...) ;
+2. on convertit tout en euros, port vers la France compris (taux BCE du jour) ;
+3. on compare l'offre la moins chère à la médiane des autres offres ;
+4. gros écart = alerte Telegram, enregistrée dans la base (table price_gaps).
+
+Honnêteté des chiffres : la référence est une médiane de PRIX AFFICHÉS, pas de
+ventes conclues. L'alerte le dit toujours. Aucune valeur n'est inventée : sans
+au moins 3 offres comparables, pas d'écart calculé.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import statistics
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from urllib.parse import quote_plus
+
+import requests
+
+from . import db
+from .scoring import NEGATIVE, fold
+from .telegram import TelegramError, esc
+
+log = logging.getLogger(__name__)
+
+
+# 3 pays par défaut pour tenir le quota eBay (5 000 appels/jour) avec des centaines de références
+DEFAULT_MARKETPLACES = ["EBAY_FR", "EBAY_BE", "EBAY_DE"]
+MIN_OFFERS = 3                  # en dessous, pas de comparaison fiable
+CHECK_INTERVAL_H = 3            # un ouvrage est recontrôlé toutes les 3 h
+MAX_WATCHES_PER_RUN = 15        # 15 x 3 pays = 45 appels eBay max par passage
+MANUAL_OFFER_DAYS = 30          # un prix saisi à la main compte pendant 30 jours
+ECB_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
+GBOOKS_URL = "https://www.googleapis.com/books/v1/volumes"
+
+
+def ensure_schema(conn):
+    """Les tables sont dans db.SCHEMA (base unique) ; utile pour une base ouverte autrement."""
+    conn.executescript(db.SCHEMA)
+
+
+# ---------- ISBN ----------
+def normalize_isbn(text: str) -> str | None:
+    """Renvoie l'ISBN-13 si le texte est un ISBN-10/13 valide (clé de contrôle vérifiée)."""
+    s = re.sub(r"[\s-]", "", text or "").upper()
+    if re.fullmatch(r"\d{13}", s) and s.startswith(("978", "979")):
+        total = sum(int(c) * (1 if i % 2 == 0 else 3) for i, c in enumerate(s[:12]))
+        return s if (10 - total % 10) % 10 == int(s[12]) else None
+    if re.fullmatch(r"\d{9}[\dX]", s):
+        total = sum((10 - i) * (10 if c == "X" else int(c)) for i, c in enumerate(s))
+        if total % 11:
+            return None
+        core = "978" + s[:9]
+        total = sum(int(c) * (1 if i % 2 == 0 else 3) for i, c in enumerate(core))
+        return core + str((10 - total % 10) % 10)
+    return None
+
+
+def find_isbn(text: str) -> str | None:
+    """Cherche un ISBN dans un titre d'annonce (« ISBN 978-2-07-036002-4 »...)."""
+    for m in re.finditer(r"(?:97[89][\s-]?)?(?:\d[\s-]?){9}[\dXx]", text or ""):
+        isbn = normalize_isbn(m.group(0))
+        if isbn:
+            return isbn
+    return None
+
+
+# ---------- taux de change ----------
+def eur_rates(conn, http=None) -> dict[str, float]:
+    """Taux de référence de la BCE (1 EUR = x devise), mis en cache une fois par jour."""
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    cached = db.get_setting(conn, "fx_rates")
+    if cached:
+        data = json.loads(cached)
+        if data.get("date") == today:
+            return data["rates"]
+    try:
+        r = (http or requests).get(ECB_URL, timeout=20)
+        r.raise_for_status()
+        rates = {"EUR": 1.0}
+        for node in ET.fromstring(r.content).iter():
+            if node.get("currency") and node.get("rate"):
+                rates[node.get("currency")] = float(node.get("rate"))
+        db.set_setting(conn, "fx_rates", json.dumps({"date": today, "rates": rates}))
+        return rates
+    except (requests.RequestException, ET.ParseError, ValueError) as exc:
+        log.warning("Taux BCE indisponibles (%s) : on garde les derniers connus", exc)
+        return json.loads(cached)["rates"] if cached else {"EUR": 1.0}
+
+
+def to_eur(amount, currency, rates) -> float | None:
+    if amount is None:
+        return None
+    rate = rates.get(currency or "EUR")
+    return round(amount / rate, 2) if rate else None
+
+
+# ---------- suivis ----------
+def add_watch(conn, text: str, min_gap_pct: float | None = None, origin="telegram",
+              listing_id=None, label=None) -> tuple[int, bool]:
+    """Ajoute un ouvrage à comparer. Renvoie (id, créé ?)."""
+    ensure_schema(conn)
+    isbn = normalize_isbn(text)
+    query = None if isbn else re.sub(r"\s+", " ", text).strip()
+    key = f"isbn:{isbn}" if isbn else "q:" + fold(query)
+    row = conn.execute("SELECT id FROM price_watches WHERE key=?", (key,)).fetchone()
+    if row:
+        conn.execute("UPDATE price_watches SET active=1 WHERE id=?", (row["id"],))
+        conn.commit()
+        return row["id"], False
+    cur = conn.execute(
+        "INSERT INTO price_watches(key, isbn, query, label, min_gap_pct, origin, listing_id, created_at)"
+        " VALUES(?,?,?,?,?,?,?,?)",
+        (key, isbn, query, (label or text).strip()[:120], min_gap_pct or 40, origin, listing_id, db.now()))
+    conn.commit()
+    return cur.lastrowid, True
+
+
+def due_watches(conn, force=False, limit=MAX_WATCHES_PER_RUN):
+    ensure_schema(conn)
+    limit_ts = (datetime.now(timezone.utc) - timedelta(hours=CHECK_INTERVAL_H)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    where = "active=1" if force else "active=1 AND (last_checked IS NULL OR last_checked < ?)"
+    params = () if force else (limit_ts,)
+    return conn.execute(f"SELECT * FROM price_watches WHERE {where} ORDER BY last_checked IS NOT NULL,"
+                        f" last_checked LIMIT ?", (*params, limit)).fetchall()
+
+
+# ---------- collecte ----------
+def title_matches(watch, title: str) -> bool:
+    """Requête texte : tous les mots significatifs doivent être dans le titre.
+    Toujours : on écarte fac-similés, ebooks, produits dérivés."""
+    t = fold(title)
+    if any(rx.search(t) for _, _, rx in NEGATIVE):
+        return False
+    if watch["isbn"]:
+        return True
+    words = [w for w in re.findall(r"[a-z0-9]+", fold(watch["query"])) if len(w) >= 3 or w.isdigit()]
+    return all(re.search(rf"\b{re.escape(w)}\b", t) for w in words)
+
+
+def ebay_offers(ebay, watch, marketplaces, rates, errors) -> list[dict]:
+    offers = []
+    for mkt in marketplaces:
+        try:
+            items = ebay.search(watch["query"], mkt, category_ids="" if watch["isbn"] else "267",
+                                gtin=watch["isbn"], deliver_to="FR", sort=None, limit=50)
+        except Exception as exc:  # une erreur sur un pays ne bloque pas les autres
+            msg = f"Écarts eBay {mkt} : {exc}"
+            if msg not in errors:
+                errors.append(msg)
+            continue
+        for it in items:
+            if not it.get("external_id") or it.get("price") is None or not title_matches(watch, it["title"]):
+                continue
+            if it.get("buying_option") == "AUCTION":
+                continue   # une enchère en cours n'est pas un prix final
+            total = to_eur((it["price"] or 0) + (it.get("shipping") or 0), it.get("currency"), rates)
+            if total is None:
+                continue
+            offers.append({**it, "source": f"ebay:{mkt}", "offer_id": it["external_id"],
+                           "total_eur": total, "kind": "affiche"})
+    return offers
+
+
+def googlebooks_new_price(isbn, api_key, http=None) -> dict | None:
+    """Prix neuf de référence en France (si Google le connaît). Clé gratuite conseillée."""
+    if not isbn:
+        return None
+    params = {"q": f"isbn:{isbn}", "country": "FR"}
+    if api_key:
+        params["key"] = api_key
+    try:
+        r = (http or requests).get(GBOOKS_URL, params=params, timeout=20)
+        if r.status_code != 200:
+            log.info("Google Books %s : %s", isbn, r.status_code)
+            return None
+        for item in r.json().get("items", []):
+            sale = item.get("saleInfo", {})
+            price = sale.get("listPrice") or sale.get("retailPrice")
+            if price and price.get("currencyCode") == "EUR":
+                info = item.get("volumeInfo", {})
+                return {"source": "googlebooks", "offer_id": isbn, "title": info.get("title"),
+                        "url": info.get("infoLink"), "price": price["amount"], "shipping": None,
+                        "currency": "EUR", "total_eur": round(price["amount"], 2), "kind": "neuf",
+                        "condition": "Neuf (prix éditeur)"}
+    except (requests.RequestException, ValueError) as exc:
+        log.info("Google Books indisponible : %s", exc)
+    return None
+
+
+def save_offers(conn, watch_id, offers, deactivate_missing=True, queried=("ebay:", "googlebooks")):
+    """Upsert des offres vues. Si deactivate_missing : les offres des sources interrogées
+    (eBay, Google Books) qui n'apparaissent plus passent inactives. Les autres (vendeurs,
+    saisies manuelles) expirent au bout de 30 jours sans être revues."""
+    ts = db.now()
+    seen = set()
+    for o in offers:
+        seen.add((o["source"], str(o["offer_id"])))
+        conn.execute(
+            "INSERT INTO price_offers(watch_id, source, offer_id, title, url, image_url, price, shipping,"
+            " currency, total_eur, condition, kind, active, first_seen, last_seen)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)"
+            " ON CONFLICT(watch_id, source, offer_id) DO UPDATE SET price=excluded.price,"
+            " shipping=excluded.shipping, total_eur=excluded.total_eur, active=1, last_seen=excluded.last_seen,"
+            " image_url=COALESCE(excluded.image_url, image_url)",
+            (watch_id, o["source"], str(o["offer_id"]), o.get("title"), o.get("url"), o.get("image_url"),
+             o.get("price"), o.get("shipping"), o.get("currency"), o["total_eur"], o.get("condition"),
+             o.get("kind", "affiche"), ts, ts))
+    if deactivate_missing:
+        for row in conn.execute("SELECT id, source, offer_id FROM price_offers WHERE watch_id=? AND active=1",
+                                (watch_id,)).fetchall():
+            if row["source"].startswith(tuple(queried)) and (row["source"], row["offer_id"]) not in seen:
+                conn.execute("UPDATE price_offers SET active=0 WHERE id=?", (row["id"],))
+    limit = (datetime.now(timezone.utc) - timedelta(days=MANUAL_OFFER_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    conn.execute("UPDATE price_offers SET active=0 WHERE watch_id=? AND last_seen<?", (watch_id, limit))
+    conn.commit()
+
+
+def add_manual_offer(conn, watch_id, price, source="manuel", url=None, condition=None) -> int:
+    """Un prix vu par toi (Chasse aux Livres, Vinted, salon...) entre dans la comparaison."""
+    ensure_schema(conn)
+    ts = db.now()
+    src = f"manuel:{source}"
+    offer_id = f"{ts}:{price}"
+    cur = conn.execute(
+        "INSERT INTO price_offers(watch_id, source, offer_id, url, price, currency, total_eur, condition,"
+        " kind, first_seen, last_seen) VALUES(?,?,?,?,?,'EUR',?,?,'manuel',?,?)",
+        (watch_id, src, offer_id, url, price, price, condition, ts, ts))
+    conn.commit()
+    return cur.lastrowid
+
+
+# ---------- calcul de l'écart ----------
+@dataclass
+class Gap:
+    n_offers: int
+    cheapest: dict | None = None
+    reference: float | None = None
+    new_price: float | None = None
+    gap_eur: float | None = None
+    gap_pct: float | None = None
+    priority: str | None = None
+    reasons: list[str] = field(default_factory=list)
+    to_check: list[str] = field(default_factory=list)
+
+
+def compute_gap(offers: list[dict], min_gap_pct=40.0, min_gap_eur=10.0) -> Gap:
+    """Écart = médiane des AUTRES offres - offre la moins chère (port compris, en €)."""
+    market = sorted((o for o in offers if o.get("kind") in ("affiche", "manuel") and o.get("total_eur")),
+                    key=lambda o: o["total_eur"])
+    new = next((o["total_eur"] for o in offers if o.get("kind") == "neuf"), None)
+    gap = Gap(n_offers=len(market), new_price=new)
+    if len(market) < MIN_OFFERS:
+        gap.reasons.append(f"Seulement {len(market)} offre(s) comparable(s) : pas de calcul fiable")
+        return gap
+    cheapest, others = market[0], market[1:]
+    ref = round(statistics.median(o["total_eur"] for o in others), 2)
+    gap.cheapest, gap.reference = cheapest, ref
+    gap.gap_eur = round(ref - cheapest["total_eur"], 2)
+    gap.gap_pct = round(100 * gap.gap_eur / ref, 1) if ref else 0.0
+    sources = {o["source"].split(":")[0] if o["source"].startswith("manuel") else o["source"] for o in market}
+    gap.reasons.append(f"{gap.gap_pct:.0f} % sous la médiane de {len(others)} autres offres "
+                       f"({len(sources)} source(s)/pays)")
+    if new:
+        gap.reasons.append(f"Prix neuf éditeur : {new:.2f} €")
+    gap.to_check = ["Même édition, même tirage et même état que les offres comparées ?",
+                    "La médiane porte sur des prix AFFICHÉS, pas sur des ventes conclues",
+                    "Commissions de revente non déduites"]
+    if gap.gap_pct >= 85:
+        gap.to_check.insert(0, "Écart énorme : vérifier qu'il ne s'agit pas d'un tome seul, d'un lot ou d'une autre édition")
+    if gap.gap_pct >= 60 and gap.gap_eur >= 30:
+        gap.priority = "P1"
+    elif gap.gap_pct >= min_gap_pct and gap.gap_eur >= min_gap_eur:
+        gap.priority = "P2"
+    return gap
+
+
+def should_alert(conn, watch_id, gap: Gap) -> bool:
+    """Dédoublonnage : pas de nouvelle alerte si la même offre a déjà été signalée,
+    sauf si son prix a encore baissé de plus de 5 %."""
+    if not gap.priority:
+        return False
+    prev = conn.execute(
+        "SELECT g.cheapest_total, o.source, o.offer_id FROM price_gaps g JOIN price_offers o"
+        " ON o.id=g.cheapest_offer_id WHERE g.watch_id=? AND g.alerted=1 ORDER BY g.id DESC LIMIT 1",
+        (watch_id,)).fetchone()
+    if not prev:
+        return True
+    same = (prev["source"], prev["offer_id"]) == (gap.cheapest["source"], str(gap.cheapest["offer_id"]))
+    return not same or gap.cheapest["total_eur"] < prev["cheapest_total"] * 0.95
+
+
+def record_gap(conn, watch_id, gap: Gap) -> int:
+    cheapest_id = None
+    if gap.cheapest:
+        row = conn.execute("SELECT id FROM price_offers WHERE watch_id=? AND source=? AND offer_id=?",
+                           (watch_id, gap.cheapest["source"], str(gap.cheapest["offer_id"]))).fetchone()
+        cheapest_id = row["id"] if row else None
+    cur = conn.execute(
+        "INSERT INTO price_gaps(watch_id, computed_at, n_offers, cheapest_offer_id, cheapest_total,"
+        " reference_kind, reference_value, new_price, gap_eur, gap_pct, priority)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        (watch_id, db.now(), gap.n_offers, cheapest_id, gap.cheapest["total_eur"] if gap.cheapest else None,
+         "mediane_prix_affiches" if gap.reference else None, gap.reference, gap.new_price,
+         gap.gap_eur, gap.gap_pct, gap.priority))
+    conn.commit()
+    return cur.lastrowid
+
+
+def active_offers(conn, watch_id) -> list[dict]:
+    return [dict(r) for r in conn.execute(
+        "SELECT * FROM price_offers WHERE watch_id=? AND active=1", (watch_id,)).fetchall()]
+
+
+# ---------- Telegram ----------
+PRIO = {"P1": "🔴 P1 · écart de prix fort", "P2": "🟠 P2 · écart de prix intéressant"}
+
+
+def platform_name(source: str) -> str:
+    if source.startswith("ebay:"):
+        return "eBay " + source.split("_", 1)[-1]
+    if source.startswith("manuel:"):
+        return source.split(":", 1)[1] + " (saisi par toi)"
+    return {"googlebooks": "Google Books"}.get(source, source)
+
+
+def compare_links(watch) -> list[dict]:
+    """Liens de comparaison manuelle : tu ouvres la page toi-même, rien n'est aspiré."""
+    q = watch["isbn"] or watch["query"]
+    links = [{"text": "Chasse aux Livres",
+              "url": f"https://www.chasse-aux-livres.fr/prix/{watch['isbn']}" if watch["isbn"]
+              else f"https://www.chasse-aux-livres.fr/search?query={quote_plus(q)}"},
+             {"text": "AbeBooks", "url": (f"https://www.abebooks.fr/servlet/SearchResults?isbn={watch['isbn']}"
+                                          if watch["isbn"] else
+                                          f"https://www.abebooks.fr/servlet/SearchResults?kn={quote_plus(q)}")},
+             {"text": "Rakuten", "url": f"https://fr.shopping.rakuten.com/search/{quote_plus(q)}"}]
+    return links
+
+
+def format_gap_alert(watch, gap: Gap) -> str:
+    c = gap.cheapest
+    lines = [
+        f"<b>{PRIO.get(gap.priority, gap.priority)}</b>",
+        f"<b>{esc(watch['label'])}</b>" + (f" · ISBN {watch['isbn']}" if watch["isbn"] else ""),
+        f"Moins cher : <b>{c['total_eur']:.2f} €</b> port FR compris · {esc(platform_name(c['source']))}",
+        f"Annonce : {esc((c.get('title') or '')[:110])}",
+        f"État : {esc(c.get('condition') or 'non précisé')}",
+        f"Médiane des autres offres : {gap.reference:.2f} € ({gap.n_offers - 1} offres)",
+        f"<b>Écart : {gap.gap_eur:.2f} € ({gap.gap_pct:.0f} %)</b>",
+        f"Marge brute indicative : {gap.gap_eur:.2f} € avant commissions de revente",
+    ]
+    if gap.new_price:
+        lines.append(f"Prix neuf éditeur : {gap.new_price:.2f} €")
+    lines += [f"Détecté : {datetime.now(timezone.utc).strftime('%d/%m/%Y %H:%M')} UTC", "",
+              "<b>Pourquoi :</b> " + esc(" · ".join(gap.reasons)),
+              "<b>À vérifier :</b> " + esc(" · ".join(gap.to_check))]
+    return "\n".join(lines)
+
+
+def gap_buttons(watch, gap: Gap):
+    rows = []
+    if gap.cheapest and gap.cheapest.get("url"):
+        rows.append([{"text": "🔗 Ouvrir l'offre la moins chère", "url": gap.cheapest["url"]}])
+    rows.append(compare_links(watch))
+    rows.append([{"text": "⏸ Ne plus suivre", "callback_data": f"unwatch:{watch['id']}"}])
+    return rows
+
+
+# ---------- passage complet ----------
+def run(conn, ebay, tg=None, chat_id=None, marketplaces=None, force=False, gbooks_key="",
+        http=None, max_alerts=10) -> dict:
+    """Contrôle les ouvrages suivis « dus », enregistre les offres et les écarts, alerte."""
+    ensure_schema(conn)
+    stats = {"watches_checked": 0, "offers_seen": 0, "gaps_found": 0, "gap_alerts": 0, "errors": []}
+    watches = due_watches(conn, force)
+    if not watches:
+        return stats
+    rates = eur_rates(conn, http)
+    marketplaces = marketplaces or DEFAULT_MARKETPLACES
+    for w in watches:
+        offers = ebay_offers(ebay, w, marketplaces, rates, stats["errors"]) if ebay else []
+        new = googlebooks_new_price(w["isbn"], gbooks_key, http)
+        if new:
+            offers.append(new)
+        save_offers(conn, w["id"], offers)
+        conn.execute("UPDATE price_watches SET last_checked=? WHERE id=?", (db.now(), w["id"]))
+        conn.commit()
+        stats["watches_checked"] += 1
+        stats["offers_seen"] += len(offers)
+        gap = compute_gap(active_offers(conn, w["id"]), w["min_gap_pct"], w["min_gap_eur"])
+        alert = should_alert(conn, w["id"], gap)
+        gid = record_gap(conn, w["id"], gap)
+        log.info("Écart « %s » : %s offres, %s", w["label"], gap.n_offers,
+                 f"{gap.gap_pct} % ({gap.priority})" if gap.gap_pct is not None else "non calculé")
+        if gap.priority:
+            stats["gaps_found"] += 1
+        if not alert or stats["gap_alerts"] >= max_alerts:
+            continue
+        text = f"📊 #E{w['id']} · " + format_gap_alert(w, gap)
+        if tg and chat_id:
+            try:
+                msg = tg.send_alert(chat_id, text, gap.cheapest.get("image_url"), gap_buttons(w, gap))
+                conn.execute("UPDATE price_gaps SET alerted=1, telegram_message_id=? WHERE id=?",
+                             (msg.get("message_id"), gid))
+                conn.commit()
+                stats["gap_alerts"] += 1
+            except TelegramError as exc:
+                stats["errors"].append(f"Alerte écart #E{w['id']} : {exc}")
+        else:
+            print("-" * 60 + "\n" + text)
+    return stats
+
+
+# ---------- commandes Telegram ----------
+HELP = """
+<b>Écarts de prix</b>
+/suivre ISBN ou titre [| écart %] : comparer cet ouvrage entre plateformes
+   ex : <code>/suivre 9782723428262</code> · <code>/suivre akira glenat tome 1 | 50</code>
+/suivis : ouvrages comparés · /nesuivre id
+/offre id prix [source] [lien] : ajoute un prix vu ailleurs (Chasse aux Livres, Vinted...)
+   ex : <code>/offre 3 45 chasse-aux-livres</code>
+/ecarts : derniers écarts calculés
+/ecart id : détail des offres d'un ouvrage"""
+
+
+def handle_command(conn, cmd: str, arg: str) -> str | None:
+    """Renvoie la réponse, ou None si la commande ne concerne pas ce module."""
+    if cmd not in ("/suivre", "/suivis", "/nesuivre", "/offre", "/ecarts", "/ecart"):
+        return None
+    ensure_schema(conn)
+    if cmd == "/suivre":
+        text, _, pct = arg.partition("|")
+        if not text.strip():
+            return "Format : <code>/suivre ISBN ou titre [| écart %]</code>"
+        pct_val = float(pct.strip().rstrip("%")) if re.fullmatch(r"\s*\d+(\.\d+)?\s*%?\s*", pct or "x") else None
+        wid, created = add_watch(conn, text.strip(), pct_val)
+        w = conn.execute("SELECT * FROM price_watches WHERE id=?", (wid,)).fetchone()
+        kind = f"ISBN {w['isbn']}" if w["isbn"] else f"requête « {esc(w['query'])} »"
+        head = "📊 Ajouté" if created else "📊 Déjà suivi (réactivé)"
+        return (f"{head} : #E{wid} · {kind} · alerte dès {w['min_gap_pct']:.0f} % d'écart.\n"
+                "Comparaison au prochain passage (30 min max).")
+    if cmd == "/suivis":
+        rows = conn.execute("SELECT * FROM price_watches ORDER BY active DESC, id").fetchall()
+        if not rows:
+            return "Aucun ouvrage comparé. Ajoute-en un avec /suivre"
+        return "\n".join(f"{'📊' if r['active'] else '⏸'} <b>E{r['id']}</b> · {esc(r['label'])}"
+                         f" · seuil {r['min_gap_pct']:.0f} %" for r in rows)
+    if cmd == "/ecarts":
+        rows = conn.execute(
+            "SELECT g.*, w.label FROM price_gaps g JOIN price_watches w ON w.id=g.watch_id"
+            " WHERE g.id IN (SELECT MAX(id) FROM price_gaps GROUP BY watch_id)"
+            " ORDER BY g.gap_pct IS NULL, g.gap_pct DESC LIMIT 10").fetchall()
+        if not rows:
+            return "Aucun écart calculé pour l'instant."
+        return "\n".join(
+            f"{r['priority'] or '·'} · E{r['watch_id']} · {esc(r['label'][:50])} · "
+            + (f"{r['cheapest_total']:.2f} € vs {r['reference_value']:.2f} € ({r['gap_pct']:.0f} %)"
+               if r["gap_pct"] is not None else f"{r['n_offers']} offre(s), pas assez pour comparer")
+            for r in rows)
+    ref, _, rest = arg.partition(" ")
+    wid = ref.upper().lstrip("#E")
+    w = conn.execute("SELECT * FROM price_watches WHERE id=?", (int(wid),)).fetchone() if wid.isdigit() else None
+    if not w:
+        return "Ouvrage introuvable. Tape /suivis pour voir les numéros."
+    if cmd == "/nesuivre":
+        conn.execute("UPDATE price_watches SET active=0 WHERE id=?", (w["id"],))
+        conn.commit()
+        return f"⏸ E{w['id']} « {esc(w['label'])} » n'est plus comparé"
+    if cmd == "/offre":
+        parts = rest.split()
+        price = parts[0].replace(",", ".").replace("€", "") if parts else ""
+        if not re.fullmatch(r"\d+(\.\d+)?", price):
+            return "Format : <code>/offre id prix [source] [lien]</code>"
+        url = next((p for p in parts[1:] if p.startswith("http")), None)
+        source = next((p for p in parts[1:] if not p.startswith("http")), "manuel")
+        add_manual_offer(conn, w["id"], float(price), source, url)
+        return (f"✍️ Prix {float(price):.2f} € ({esc(source)}) ajouté à E{w['id']}. "
+                "Il compte dans la comparaison pendant 30 jours.")
+    # /ecart id : détail
+    offers = sorted(active_offers(conn, w["id"]), key=lambda o: o["total_eur"] or 0)
+    if not offers:
+        return f"E{w['id']} : aucune offre enregistrée pour l'instant."
+    lines = [f"<b>E{w['id']} · {esc(w['label'])}</b>"]
+    for o in offers[:15]:
+        name = esc(platform_name(o["source"]))
+        label = f'<a href="{esc(o["url"])}">{name}</a>' if o.get("url") else name
+        lines.append(f"{o['total_eur']:.2f} € · {label} · {esc(o.get('condition') or '')}"
+                     + (" · neuf" if o["kind"] == "neuf" else ""))
+    return "\n".join(lines)
+
+
+def handle_callback(conn, action: str, ref: int) -> str | None:
+    ensure_schema(conn)
+    if action == "unwatch":
+        conn.execute("UPDATE price_watches SET active=0 WHERE id=?", (ref,))
+        conn.commit()
+        return f"⏸ E{ref} n'est plus comparé"
+    if action == "cmp":
+        listing = db.get_listing(conn, ref)
+        if not listing:
+            return f"Annonce #{ref} introuvable"
+        isbn = find_isbn(listing["title"])
+        text = isbn or " ".join(re.findall(r"[\wÀ-ÿ'-]+", listing["title"])[:6])
+        wid, created = add_watch(conn, text, origin="alerte", listing_id=ref, label=listing["title"][:120])
+        return (f"📊 E{wid} : comparaison entre plateformes au prochain passage"
+                if created else f"📊 Déjà comparé (E{wid})")
+    return None

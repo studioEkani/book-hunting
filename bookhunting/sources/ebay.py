@@ -56,20 +56,33 @@ class EbayClient:
         self._token_exp = time.time() + int(body.get("expires_in", 7200))
         return self._token
 
-    def search(self, query: str, marketplace: str = "EBAY_FR", category_ids: str = "267",
-               max_price: float | None = None, limit: int = 50) -> list[dict]:
-        params = {"q": query, "sort": "newlyListed", "limit": str(limit)}
+    def search(self, query: str | None, marketplace: str = "EBAY_FR", category_ids: str = "267",
+               max_price: float | None = None, limit: int = 50, gtin: str | None = None,
+               deliver_to: str | None = None, sort: str | None = "newlyListed") -> list[dict]:
+        """gtin : recherche par ISBN (EAN-13). deliver_to : « FR » = seulement les annonces
+        livrables en France, avec les frais de port calculés pour la France."""
+        params = {"limit": str(limit)}
+        if query:
+            params["q"] = query
+        if gtin:
+            params["gtin"] = gtin
+        if sort:
+            params["sort"] = sort
         if category_ids:
             params["category_ids"] = category_ids
         filters = []
         if max_price:
             filters.append(f"price:[..{max_price}]")
             filters.append(f"priceCurrency:{CURRENCY.get(marketplace, 'EUR')}")
+        if deliver_to:
+            filters.append(f"deliveryCountry:{deliver_to}")
         if filters:
             params["filter"] = ",".join(filters)
         headers = {"Authorization": f"Bearer {self.token()}",
                    "X-EBAY-C-MARKETPLACE-ID": marketplace,
                    "Accept-Language": "fr-FR"}
+        if deliver_to:
+            headers["X-EBAY-C-ENDUSERCTX"] = f"contextualLocation=country%3D{deliver_to}"
         for attempt in range(3):
             r = self.http.get(SEARCH_URL, params=params, headers=headers, timeout=30)
             self.calls += 1
@@ -78,7 +91,7 @@ class EbayClient:
                 continue
             break
         if r.status_code != 200:
-            raise EbayError(f"Recherche eBay « {query} » ({marketplace}) : {r.status_code} {r.text[:300]}")
+            raise EbayError(f"Recherche eBay « {query or gtin} » ({marketplace}) : {r.status_code} {r.text[:300]}")
         return [normalize(it, marketplace) for it in r.json().get("itemSummaries", [])]
 
 

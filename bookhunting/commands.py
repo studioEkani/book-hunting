@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import re
 
-from . import db
+from . import db, intel, pricegap
 from .telegram import Telegram, TelegramError, esc
 
 log = logging.getLogger(__name__)
@@ -28,6 +28,7 @@ HELP = """<b>BOOK HUNTING · commandes</b>
 /ignorer id : ignore une annonce
 /maintenant : lancer une recherche immédiate
 /statut : état des derniers passages et des sources
+/sources : état réel de chaque source · /base : références rares suivies
 Les boutons sous chaque alerte sont pris en compte au prochain passage du bot (1 h max)."""
 
 CATEGORIES = {"livre": "Livre", "manga": "Manga", "bd": "BD", "comics": "Comics"}
@@ -88,6 +89,9 @@ def handle_callback(conn, data: str) -> str:
     if not ref.isdigit():
         return "Action inconnue"
     lid = int(ref)
+    reply = pricegap.handle_callback(conn, action, lid)
+    if reply:
+        return reply
     listing = db.get_listing(conn, lid)
     if not listing:
         return f"Annonce #{lid} introuvable"
@@ -121,7 +125,24 @@ def handle_command(conn, text: str, actions_url: str = "") -> str:
     arg = arg.strip()
 
     if cmd in ("/start", "/aide", "/help"):
-        return HELP
+        return HELP + "\n" + pricegap.HELP
+
+    if cmd == "/sources":
+        return intel.status_report(conn)
+
+    if cmd == "/base":
+        rows = conn.execute("SELECT * FROM book_refs WHERE signal='recherche' ORDER BY best_rank IS NULL,"
+                            " best_rank, last_seen DESC LIMIT 15").fetchall()
+        total = conn.execute("SELECT COUNT(*) FROM book_refs").fetchone()[0]
+        if not rows:
+            return "Base de connaissances vide pour l'instant (remplie automatiquement au prochain passage)."
+        return f"<b>{total} références</b> · les plus recherchées :\n" + "\n".join(
+            f"#{r['best_rank'] or '-'} · {esc(r['title'] or r['isbn'])} · {esc(r['author'] or '')} · {r['isbn']}"
+            for r in rows)
+
+    gap_reply = pricegap.handle_command(conn, cmd, arg)
+    if gap_reply is not None:
+        return gap_reply
 
     if cmd in ("/recherches", "/wishlist"):
         where = "WHERE mode='wishlist'" if cmd == "/wishlist" else ""
