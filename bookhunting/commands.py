@@ -1,6 +1,6 @@
 """Commandes Telegram et boutons.
 
-Le bot tourne par lots (toutes les 30 min sur GitHub Actions) : à chaque
+Le bot tourne par lots (toutes les 5 min sur GitHub Actions) : à chaque
 exécution, il lit les messages reçus depuis la dernière fois (getUpdates +
 offset) puis répond. Les boutons « Ouvrir l'annonce » sont instantanés ;
 les autres actions sont appliquées à l'exécution suivante.
@@ -29,7 +29,7 @@ HELP = """<b>BOOK HUNTING · commandes</b>
 /maintenant : lancer une recherche immédiate
 /statut : état des derniers passages et des sources
 /sources : état réel de chaque source · /base : références rares suivies
-Les boutons sous chaque alerte sont pris en compte au prochain passage du bot (1 h max)."""
+Les boutons sous chaque alerte sont pris en compte au prochain passage du bot (5 min environ)."""
 
 CATEGORIES = {"livre": "Livre", "manga": "Manga", "bd": "BD", "comics": "Comics"}
 

@@ -205,14 +205,19 @@ def subject_of(msg) -> str:
 
 class Mailbox:
     """Lecture IMAP de la boîte d'alertes. Rien n'est supprimé : les e-mails traités sont marqués lus."""
-    def __init__(self, address: str, app_password: str, host: str = IMAP_HOST):
+    def __init__(self, address: str, app_password: str, host: str = IMAP_HOST, folder: str = "BookHunting"):
         self.address, self.password, self.host = address, app_password.replace(" ", ""), host
+        self.folder = folder
         self.imap = None
 
     def __enter__(self):
         self.imap = imaplib.IMAP4_SSL(self.host, timeout=30)
         self.imap.login(self.address, self.password)
-        self.imap.select("INBOX")
+        # Un filtre Gmail range les alertes sous le libellé « BookHunting » sans passer par la
+        # boîte de réception : le bot ne lit que ce libellé (sinon, la boîte de réception).
+        status, _ = self.imap.select(f'"{self.folder}"')
+        if status != "OK":
+            self.imap.select("INBOX")
         return self
 
     def __exit__(self, *exc):

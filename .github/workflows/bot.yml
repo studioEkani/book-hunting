@@ -1,0 +1,61 @@
+name: BOOK HUNTING · automatique
+
+# Un seul workflow toutes les 5 min (le dépôt est public : minutes Actions gratuites et illimitées).
+# À chaque passage : Momox (API eBay) + boîte d'alertes e-mail (Leboncoin, Chasse aux Livres)
+# + tes commandes Telegram. Toutes les heures : chasse eBay. Toutes les 2 h : intelligence.
+# GitHub peut retarder un passage planifié de quelques minutes quand ses serveurs sont chargés.
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bookhunting               # une seule écriture de la base à la fois
+  cancel-in-progress: false
+
+jobs:
+  auto:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DB_KEY: ${{ secrets.DB_KEY || secrets.TELEGRAM_BOT_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Récupérer la base (chiffrée) depuis la branche data
+        run: scripts/db_sync.sh restore
+      - name: Passage automatique
+        if: hashFiles('data/ok') != ''
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          EBAY_CLIENT_ID: ${{ secrets.EBAY_CLIENT_ID }}
+          EBAY_CLIENT_SECRET: ${{ secrets.EBAY_CLIENT_SECRET }}
+          GOOGLE_BOOKS_API_KEY: ${{ secrets.GOOGLE_BOOKS_API_KEY }}
+          ALERTS_EMAIL: ${{ secrets.ALERTS_EMAIL }}
+          ALERTS_EMAIL_APP_PASSWORD: ${{ secrets.ALERTS_EMAIL_APP_PASSWORD }}
+          INTEL_TIME_BUDGET: "240"
+        run: python -m bookhunting.main --auto
+      - name: Sauvegarder la base chiffrée sur la branche data
+        if: always()
+        run: scripts/db_sync.sh save
+      - name: Faut-il une copie de secours ?
+        id: backup
+        if: always()
+        run: echo "daily=$([ "$(date -u +%H)" = "03" ] && [ "$(date -u +%M)" -lt 10 ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
+      - name: Copie de secours quotidienne, chiffrée (conservée 14 jours)
+        if: always() && steps.backup.outputs.daily == 'yes'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bookhunting-db-${{ github.run_number }}
+          path: data/backup.db.enc
+          retention-days: 14
+          if-no-files-found: ignore

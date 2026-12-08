@@ -486,7 +486,7 @@ def handle_command(conn, cmd: str, arg: str) -> str | None:
         kind = f"ISBN {w['isbn']}" if w["isbn"] else f"requête « {esc(w['query'])} »"
         head = "📊 Ajouté" if created else "📊 Déjà suivi (réactivé)"
         return (f"{head} : #E{wid} · {kind} · alerte dès {w['min_gap_pct']:.0f} % d'écart.\n"
-                "Comparaison au prochain passage (30 min max).")
+                "Comparaison au prochain passage.")
     if cmd == "/suivis":
         rows = conn.execute("SELECT * FROM price_watches ORDER BY active DESC, id").fetchall()
         if not rows:
