@@ -28,7 +28,7 @@ HELP = """<b>BOOK HUNTING · commandes</b>
 /ignorer id : ignore une annonce
 /maintenant : lancer une recherche immédiate
 /statut : état des derniers passages et des sources
-Les boutons sous chaque alerte sont pris en compte au prochain passage du bot (30 min max)."""
+Les boutons sous chaque alerte sont pris en compte au prochain passage du bot (1 h max)."""
 
 CATEGORIES = {"livre": "Livre", "manga": "Manga", "bd": "BD", "comics": "Comics"}
 
