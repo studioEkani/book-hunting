@@ -70,6 +70,9 @@ def parse_bourse_products(payload: dict) -> list[dict]:
     offers = []
     for p in payload.get("products", []):
         isbn = normalize_isbn(p.get("handle", ""))
+        tags = p.get("tags") or []
+        year = next((int(t.split("_")[-1]) for t in tags
+                     if t.startswith("Année de publication_") and t.split("_")[-1].isdigit()), None)
         for v in p.get("variants", []):
             if not v.get("available"):
                 continue
@@ -85,6 +88,7 @@ def parse_bourse_products(payload: dict) -> list[dict]:
                 "price": price, "shipping": None, "currency": "EUR",
                 "condition": f"Occasion · {v.get('title')}", "available": True,
                 "listed_at": p.get("published_at") or p.get("created_at"),
+                "tags": tags, "year": year,
             })
     return offers
 

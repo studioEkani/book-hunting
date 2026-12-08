@@ -165,3 +165,41 @@ def test_login_wall_is_treated_as_blocked():
     intel.refresh_knowledge_base(conn, FakeClient({"chasse-aux-livres": login}), stats)
     row = intel.source_get(conn, "chasse-aux-livres")
     assert row["status"] == "bloque" and "connect" in row["last_error"]
+
+
+class FakeEbay:
+    def __init__(self, items):
+        self.items = items
+        self.calls = 0
+
+    def search(self, query, mkt, **kw):
+        self.calls += 1
+        return self.items.get(kw.get("gtin"), [])
+
+
+def ebay_item(i, price):
+    return {"external_id": f"v1|{i}", "title": "Le livre", "price": price, "shipping": 0.0, "currency": "EUR",
+            "url": f"https://ebay/{i}", "condition": "Occasion", "buying_option": "FIXED_PRICE"}
+
+
+def test_discovery_by_ebay_gap(capsys):
+    conn = db.connect(":memory:")
+    db.set_setting(conn, "fx_rates", '{"date": "%s", "rates": {"EUR": 1.0}}' % db.now()[:10])
+    cheap = {"source": "bourse-aux-livres", "offer_id": "GD-9782070648887", "isbn": "9782070648887",
+             "title": "Le concours de brochettes", "author": "Bisinski", "url": "https://labourseauxlivres.fr/x",
+             "price": 6.27, "year": 2012, "tags": ["CAT_1_Enfants"], "available": True}
+    banal = {**cheap, "offer_id": "AV-9780553409734", "isbn": "9780553409734", "title": "A Crack in Forever"}
+    ebay = FakeEbay({"9782070648887": [ebay_item(1, 60), ebay_item(2, 75), ebay_item(3, 90)],
+                     "9780553409734": [ebay_item(4, 5), ebay_item(5, 6)]})
+    stats, found = {"errors": []}, []
+    intel.discover_with_ebay(conn, ebay, [cheap, banal], stats, found)
+    assert stats["ebay_checked"] == 2 and len(found) == 1
+    a = found[0]
+    assert a["priority"] == "P1" and a["gap"].reference == 75
+    assert intel.ref_for(conn, "9782070648887")["signal"] == "ecart_ebay"     # la base s'enrichit
+    text = intel.format_alert(a)
+    assert "Marge potentielle : 68.73 €" in text and "écart avec les offres eBay" in text
+    # le livre banal n'est plus recontrôlé, et rien n'est recherché deux fois
+    assert conn.execute("SELECT active FROM price_watches WHERE key='isbn:9780553409734'").fetchone()[0] == 0
+    intel.discover_with_ebay(conn, ebay, [cheap, banal], stats, [])
+    assert ebay.calls == 2

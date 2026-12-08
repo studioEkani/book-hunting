@@ -230,6 +230,8 @@ def scan_bourse(conn, client, stats, found):
                 alert = evaluate(conn, o, ref)
                 if alert:
                     found.append(alert)
+            elif o.get("isbn"):
+                stats.setdefault("pool", []).append(o)
         stats["offers_seen"] += len(offers)
         stats["ref_hits"] += hits
         row = source_get(conn, src)
@@ -330,7 +332,9 @@ def scan_ammareal(conn, client, stats, found):
                 alert = evaluate(conn, o, exact)
                 if alert:
                     found.append(alert)
-            elif ref is None:               # découverte : signaux bibliophiliques
+            elif o.get("isbn"):
+                stats.setdefault("pool", []).append(o)
+            if not exact and ref is None:   # découverte : signaux bibliophiliques
                 a = assess({"title": o["title"], "price": o["price"], "shipping": None,
                             "condition": o.get("condition")}, {"mode": "opportunity"})
                 if a.priority in ("P1", "P2"):
@@ -346,6 +350,66 @@ def scan_ammareal(conn, client, stats, found):
         stats["errors"].append(str(exc))
     except (OutOfTime, RobotsDisallowed) as exc:
         source_update(conn, src, method, last_run=_ts(), last_error=str(exc))
+
+
+# ---------- découverte par écart eBay ----------
+EBAY_DISCOVERY_PER_RUN = 25     # 25 recherches eBay FR par passage, 12 passages/jour = 300 appels/jour
+INTEREST_TAGS = re.compile(r"bd|bande|manga|comics|art|photo|beaux livres|collection|ancien|esot", re.I)
+
+
+def discovery_priority(o) -> int:
+    """Plus le score est haut, plus l'article mérite une recherche eBay (quota limité)."""
+    score = 0
+    if o.get("year") and o["year"] < 2005:
+        score += 2
+    if any(INTEREST_TAGS.search(t) for t in o.get("tags") or []):
+        score += 2
+    if SIGNAL_SLUG.search(fold(o.get("title") or "").replace(" ", "-")):
+        score += 3
+    if (o.get("price") or 0) >= 3:
+        score += 1
+    return score
+
+
+def discover_with_ebay(conn, ebay, pool, stats, found, rates=None):
+    """Moteur B sans base préalable : l'article d'un généraliste est comparé aux offres
+    eBay du MÊME ISBN. Gros écart = alerte, et la référence entre dans la base."""
+    if not ebay or not pool:
+        return
+    rates = rates or pricegap.eur_rates(conn)
+    seen, checked = set(), 0
+    for o in sorted(pool, key=discovery_priority, reverse=True):
+        if checked >= EBAY_DISCOVERY_PER_RUN or o["isbn"] in seen:
+            continue
+        seen.add(o["isbn"])
+        if conn.execute("SELECT 1 FROM price_watches WHERE key=?", (f"isbn:{o['isbn']}",)).fetchone():
+            continue                    # déjà comparé lors d'un passage précédent
+        label = " · ".join(x for x in (o.get("title"), o.get("author")) if x)[:120]
+        wid, _ = pricegap.add_watch(conn, o["isbn"], origin="decouverte", label=label)
+        watch = conn.execute("SELECT * FROM price_watches WHERE id=?", (wid,)).fetchone()
+        errors: list[str] = []
+        ebay_found = pricegap.ebay_offers(ebay, watch, ["EBAY_FR"], rates, errors)
+        checked += 1
+        if errors:
+            stats["errors"].extend(e for e in errors if e not in stats["errors"])
+            if any("OAuth" in e or "401" in e for e in errors):
+                return                  # clés eBay refusées : inutile de continuer
+        shop = {**o, "offer_id": str(o["offer_id"]), "total_eur": o["price"], "kind": "affiche"}
+        pricegap.save_offers(conn, wid, ebay_found + [shop])
+        conn.execute("UPDATE price_watches SET last_checked=? WHERE id=?", (db.now(), wid))
+        conn.commit()
+        gap = pricegap.compute_gap(pricegap.active_offers(conn, wid), watch["min_gap_pct"], watch["min_gap_eur"])
+        pricegap.record_gap(conn, wid, gap)
+        if not gap.priority:
+            # rien d'intéressant : on garde la trace (pas de 2e recherche) sans re-contrôle eBay
+            conn.execute("UPDATE price_watches SET active=0 WHERE id=?", (wid,))
+            conn.commit()
+        if gap.priority and gap.cheapest["source"] == o["source"]:
+            upsert_ref(conn, {"isbn": o["isbn"], "title": o.get("title"), "author": o.get("author"),
+                              "year": o.get("year"), "category": "Livre"}, "ecart_ebay")
+            found.append({"kind": "ecart", "priority": gap.priority, "offer": o,
+                          "ref": ref_for(conn, o["isbn"]), "gap": gap, "new_stock": True})
+    stats["ebay_checked"] = stats.get("ebay_checked", 0) + checked
 
 
 # ---------- Telegram ----------
@@ -388,6 +452,8 @@ def format_alert(a: dict) -> str:
         if ref["signal"] == "recherche":
             why.append("épuisé et parmi les plus recherchés sur Chasse aux Livres"
                        + (f" (rang {ref['best_rank']} de sa liste)" if ref["best_rank"] else ""))
+        elif ref["signal"] == "ecart_ebay":
+            why.append("non documentée : repérée par l'écart avec les offres eBay du même ISBN")
         if ref["publisher_price"]:
             why.append(f"prix éditeur d'origine {ref['publisher_price']:.2f} €")
         lines.append("Rareté : " + esc(" · ".join(why) or "référence de la base"))
@@ -431,7 +497,7 @@ def send_alerts(conn, found, tg, chat_id, stats):
 
 
 # ---------- passage complet ----------
-def run(conn, tg=None, chat_id=None, time_budget=150.0, client=None) -> dict:
+def run(conn, tg=None, chat_id=None, time_budget=150.0, client=None, ebay=None) -> dict:
     stats = {"refs_seen": 0, "refs_new": 0, "offers_seen": 0, "ref_hits": 0, "alerts": 0, "errors": []}
     client = client or PoliteClient(min_delay=3.0, time_budget=time_budget)
     found: list[dict] = []
@@ -446,6 +512,12 @@ def run(conn, tg=None, chat_id=None, time_budget=150.0, client=None) -> dict:
                      stats["ref_hits"] - before[1], len(found) - before[2])
     for row in conn.execute("SELECT source, status, last_error FROM source_state").fetchall():
         log.info("Source %s : %s %s", row["source"], row["status"], row["last_error"] or "")
+    try:
+        discover_with_ebay(conn, ebay, stats.pop("pool", []), stats, found)
+    except Exception as exc:  # noqa: BLE001 - la découverte ne doit jamais casser le passage
+        log.exception("Découverte eBay")
+        stats["errors"].append(f"Découverte eBay : {exc}")
+    stats.pop("pool", None)
     send_alerts(conn, found, tg, chat_id, stats)
     stats["requests"] = client.requests
     return stats

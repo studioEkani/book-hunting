@@ -52,15 +52,16 @@ def run_intel(settings: Settings) -> int:
     if settings.telegram_token and not settings.dry_run:
         tg = Telegram(settings.telegram_token)
         chat_id = settings.telegram_chat_id or db.get_setting(conn, "telegram_chat_id")
-    stats = intel.run(conn, tg, chat_id, time_budget=settings.intel_time_budget)
-    log.info("Intelligence : %s", {k: v for k, v in stats.items() if k != "errors"})
-    errors = list(stats["errors"])
-    # Moteur A : les références sont comparées sur eBay par ISBN (si les clés eBay marchent)
+    errors = []
     try:
         ebay = EbayClient(settings.ebay_client_id, settings.ebay_client_secret)
     except EbayError as exc:
         ebay = None
         errors.append(f"eBay indisponible pour les comparaisons : {exc}")
+    stats = intel.run(conn, tg, chat_id, time_budget=settings.intel_time_budget, ebay=ebay)
+    log.info("Intelligence : %s", {k: v for k, v in stats.items() if k != "errors"})
+    errors += list(stats["errors"])
+    # Moteur A : les références sont comparées sur eBay par ISBN (si les clés eBay marchent)
     gstats = pricegap.run(conn, ebay, tg, chat_id, force=settings.force_gaps,
                           gbooks_key=settings.google_books_key)
     errors.extend(gstats.pop("errors"))
