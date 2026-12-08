@@ -30,9 +30,12 @@ class Settings:
     telegram_chat_id: str = ""
     ebay_client_id: str = ""
     ebay_client_secret: str = ""
+    google_books_key: str = ""
     db_path: Path = DEFAULT_DB
     searches_path: Path = DEFAULT_SEARCHES
     dry_run: bool = False
+    force_gaps: bool = False
+    intel_time_budget: float = 150.0
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -42,6 +45,8 @@ class Settings:
             telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip(),
             ebay_client_id=os.getenv("EBAY_CLIENT_ID", "").strip(),
             ebay_client_secret=os.getenv("EBAY_CLIENT_SECRET", "").strip(),
+            google_books_key=os.getenv("GOOGLE_BOOKS_API_KEY", "").strip(),
+            intel_time_budget=float(os.getenv("INTEL_TIME_BUDGET", "150")),
             db_path=Path(os.getenv("BOOKHUNTING_DB", str(DEFAULT_DB))),
             searches_path=Path(os.getenv("BOOKHUNTING_SEARCHES", str(DEFAULT_SEARCHES))),
             dry_run=os.getenv("DRY_RUN", "").lower() in {"1", "true", "yes"},

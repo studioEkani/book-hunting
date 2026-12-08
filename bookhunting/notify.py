@@ -57,4 +57,5 @@ def alert_buttons(listing_id: int, url: str):
         [{"text": "✅ Acheté", "callback_data": f"bought:{listing_id}"},
          {"text": "🙈 Ignorer", "callback_data": f"ignore:{listing_id}"},
          {"text": "⭐ Wishlist", "callback_data": f"wish:{listing_id}"}],
+        [{"text": "📊 Comparer les prix entre plateformes", "callback_data": f"cmp:{listing_id}"}],
     ]

@@ -1,0 +1,158 @@
+import json
+from pathlib import Path
+
+from bookhunting import db, intel, pricegap
+from bookhunting.polite import SourceBlocked
+from bookhunting.sources import chasseauxlivres as cal
+from bookhunting.sources import shops
+
+FIX = Path(__file__).parent / "fixtures"
+
+
+def read(name):
+    return (FIX / name).read_text(encoding="utf-8")
+
+
+def test_parse_cal_list_real_page():
+    refs = cal.parse_list(read("cal_list_mangas.html"), "/epuises-les-plus-recherches/bd-mangas-comics/mangas")
+    assert len(refs) == 3
+    r = refs[1]
+    assert r["isbn"] == "9782505011002" and r["title"] == "Kamui Den - Tome 2"
+    assert r["author"] == "Sanpei SHIRATO" and r["publisher"] == "KANA" and r["year"] == 2011
+    assert r["rank"] == 2 and r["category"] == "Manga" and r["format"].startswith("Broché")
+
+
+def test_parse_cal_book_real_page():
+    d = cal.parse_book(read("cal_book.html"))
+    assert d["isbn"] == "9782953050141" and d["author"] == "Florent GORGES"
+    assert d["publisher"] == "Pix'n Love" and d["publisher_price"] == 19.0
+    assert any("bnf.fr" in u for u in d["authority_links"])
+
+
+def test_parse_shop_pages():
+    a = shops.parse_product_jsonld(read("ammareal_product.html"), "ammareal")
+    assert a["isbn"] == "9783203505961" and a["price"] == 14.63 and a["available"]
+    s = shops.parse_product_jsonld(read("bouquinerie_product.html"), "bouquinerie-du-sart")
+    assert s["isbn"] == "9799758212087" and s["price"] == 2.0 and s["condition"] == "Occasion"
+    b = shops.parse_bourse_products(json.loads(read("bourse_products.json")))
+    assert [o["price"] for o in b] == [6.27, 5.07]               # variantes épuisées à 99 € ignorées
+    assert b[0]["isbn"] == "9782070648887"
+
+
+def test_sitemaps():
+    xml = ("<url><loc>https://www.bouquineriedusart.com/le-droit-au-pardon,ean-9782709667814.html</loc></url>"
+           "<url><loc>https://www.ammareal.fr/livre/2124904-die-unternehmungen-des-herrn-hans</loc></url>")
+    assert shops.parse_sart_sitemap(xml) == {
+        "9782709667814": "https://www.bouquineriedusart.com/le-droit-au-pardon,ean-9782709667814.html"}
+    assert shops.parse_ammareal_sitemap(xml)[0][:2] == (2124904, "die-unternehmungen-des-herrn-hans")
+
+
+class FakeResp:
+    def __init__(self, text):
+        self.text = text
+
+    def json(self):
+        return json.loads(self.text)
+
+
+class FakeClient:
+    """Simule le client poli : URL -> contenu ; 'BLOCK' simule un captcha."""
+    def __init__(self, pages):
+        self.pages = pages
+        self.requests = 0
+
+    def time_left(self):
+        return 999
+
+    def get(self, url):
+        self.requests += 1
+        for key, val in self.pages.items():
+            if key in url:
+                if val == "BLOCK":
+                    raise SourceBlocked("captcha")
+                return FakeResp(val)
+        return FakeResp('{"products": []}' if "products.json" in url else "<html></html>")
+
+
+def kb_with_kamui(conn):
+    refs = cal.parse_list(read("cal_list_mangas.html"), "/epuises-les-plus-recherches/bd-mangas-comics/mangas")
+    for r in refs:
+        intel.upsert_ref(conn, r, "recherche")
+
+
+def test_knowledge_base_and_watches():
+    conn = db.connect(":memory:")
+    client = FakeClient({"/epuises-les-plus-recherches/bd-mangas-comics/mangas": read("cal_list_mangas.html"),
+                         "/prix/": read("cal_book.html")})
+    stats = {"refs_seen": 0, "refs_new": 0, "errors": []}
+    intel.LISTS_PER_RUN, old = len(cal.RARE_LISTS) + len(cal.DEAL_LISTS), intel.LISTS_PER_RUN
+    try:
+        intel.refresh_knowledge_base(conn, client, stats)
+    finally:
+        intel.LISTS_PER_RUN = old
+    assert stats["refs_new"] == 3
+    assert conn.execute("SELECT COUNT(*) FROM price_watches WHERE origin='chasse-aux-livres'").fetchone()[0] == 3
+    row = intel.source_get(conn, "chasse-aux-livres")
+    assert row["status"] == "ok" and row["refs_total"] == 3
+
+
+def test_captcha_stops_source_for_24h():
+    conn = db.connect(":memory:")
+    stats = {"refs_seen": 0, "refs_new": 0, "errors": []}
+    intel.refresh_knowledge_base(conn, FakeClient({"chasse-aux-livres": "BLOCK"}), stats)
+    assert intel.source_get(conn, "chasse-aux-livres")["status"] == "bloque"
+    assert not intel.source_available(conn, "chasse-aux-livres")
+    assert stats["errors"]
+
+
+def test_bourse_new_stock_matches_reference_and_alerts(capsys):
+    conn = db.connect(":memory:")
+    kb_with_kamui(conn)
+    payload = {"products": [{"id": 7, "title": "Kamui Den 2", "handle": "9782505011002", "vendor": "Shirato",
+                             "published_at": "2026-12-08T10:00:00+01:00",
+                             "variants": [{"title": "Bon", "sku": "AV-9782505011002", "price": "7.50",
+                                           "available": True}], "images": []}]}
+    client = FakeClient({"products.json?limit=250&page=1": json.dumps(payload)})
+    stats = {"offers_seen": 0, "ref_hits": 0, "alerts": 0, "errors": []}
+    found = []
+    intel.scan_bourse(conn, client, stats, found)
+    assert stats["ref_hits"] == 1 and len(found) == 1 and found[0]["priority"] == "P3"
+    intel.send_alerts(conn, found, None, None, stats)
+    out = capsys.readouterr().out
+    assert "Kamui Den - Tome 2" in out and "7.50 €" in out and "ISBN : 9782505011002" in out
+    assert "Marge : non calculable" in out
+    # 2e passage : même offre, pas de nouvelle alerte
+    found2 = []
+    intel.scan_bourse(conn, FakeClient({"products.json?limit=250&page=1": json.dumps(payload)}), stats, found2)
+    intel.send_alerts(conn, found2, None, None, stats)
+    assert stats["alerts"] == 1
+
+
+def test_measured_gap_gives_p1():
+    conn = db.connect(":memory:")
+    kb_with_kamui(conn)
+    wid, _ = pricegap.add_watch(conn, "9782505011002")
+    pricegap.save_offers(conn, wid, [
+        {"source": "ebay:EBAY_FR", "offer_id": i, "total_eur": p, "kind": "affiche", "title": "Kamui"}
+        for i, p in ((1, 95), (2, 120), (3, 160))])
+    o = {"source": "ammareal", "offer_id": "9782505011002", "isbn": "9782505011002", "title": "Kamui Den",
+         "url": "https://www.ammareal.fr/livre/1-kamui-den", "price": 9.0, "available": True}
+    a = intel.evaluate(conn, o, intel.ref_for(conn, "9782505011002"))
+    assert a["kind"] == "ecart" and a["priority"] == "P1"
+    text = intel.format_alert(a)
+    assert "médiane 120.00 €" in text and "Marge potentielle : 111.00 €" in text
+
+
+def test_ammareal_slug_matching():
+    conn = db.connect(":memory:")
+    kb_with_kamui(conn)
+    page = read("ammareal_product.html").replace("9783203505961", "9782505011002").replace("14.63", "6.0")
+    xml_index = "<loc>https://www.ammareal.fr/sitemaps/3-sitemap-catalog-p70.xml</loc>"
+    xml = ("<url><loc>https://www.ammareal.fr/livre/500-kamui-den-tome-2</loc></url>"
+           "<url><loc>https://www.ammareal.fr/livre/501-un-livre-banal</loc></url>")
+    client = FakeClient({"0-sitemap-index.xml": xml_index, "catalog-p70.xml": xml, "/livre/500-": page})
+    stats = {"offers_seen": 0, "ref_hits": 0, "alerts": 0, "errors": []}
+    found = []
+    intel.scan_ammareal(conn, client, stats, found)
+    assert stats["ref_hits"] == 1 and found and found[0]["offer"]["price"] == 6.0
+    assert intel.cursor(conn, "ammareal") == 501
