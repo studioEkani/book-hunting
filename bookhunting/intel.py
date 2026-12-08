@@ -114,7 +114,12 @@ def refresh_knowledge_base(conn, client: PoliteClient, stats: dict):
         for path, signal in todo:
             if client.time_left() < 20:
                 break
-            refs = cal.parse_list(client.get(cal.BASE + path).text, path)
+            page = client.get(cal.BASE + path).text
+            refs = cal.parse_list(page, path)
+            log.info("Chasse aux Livres %s : %d référence(s)", path, len(refs))
+            if not refs:
+                log.warning("Liste vide : %d octets, %d liens /prix/, titre %r", len(page),
+                            page.count('href="/prix/'), page[page.find("<title"):page.find("<title") + 120])
             for ref in refs:
                 if upsert_ref(conn, ref, signal):
                     stats["refs_new"] += 1
@@ -432,7 +437,13 @@ def run(conn, tg=None, chat_id=None, time_budget=150.0, client=None) -> dict:
         step(conn, client, stats)
     for scan in (scan_bourse, scan_ammareal, scan_sart):
         if client.time_left() > 20:
+            before = (stats["offers_seen"], stats["ref_hits"], len(found))
             scan(conn, client, stats, found)
+            log.info("%s : %d offre(s) lue(s), %d sur une référence, %d alerte(s) candidate(s)",
+                     scan.__name__.replace("scan_", ""), stats["offers_seen"] - before[0],
+                     stats["ref_hits"] - before[1], len(found) - before[2])
+    for row in conn.execute("SELECT source, status, last_error FROM source_state").fetchall():
+        log.info("Source %s : %s %s", row["source"], row["status"], row["last_error"] or "")
     send_alerts(conn, found, tg, chat_id, stats)
     stats["requests"] = client.requests
     return stats
