@@ -85,8 +85,9 @@ def run(settings: Settings) -> int:
             try:
                 items = ebay.search(search["query"], mkt, search["ebay_category_ids"], search["max_price"])
             except EbayError as exc:
-                errors.append(str(exc))
-                log.error("%s", exc)
+                if str(exc) not in errors:
+                    errors.append(str(exc))
+                    log.error("%s", exc)
                 continue
             stats["searches_run"] += 1
             db.set_setting(conn, baseline_key, "1")

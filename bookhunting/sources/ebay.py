@@ -35,17 +35,22 @@ class EbayClient:
         self._token = None
         self._token_exp = 0.0
         self.calls = 0
+        self._auth_error: str | None = None
 
     def token(self) -> str:
         if self._token and time.time() < self._token_exp - 60:
             return self._token
+        if self._auth_error:          # inutile de réessayer 10 fois avec de mauvaises clés
+            raise EbayError(self._auth_error)
         basic = base64.b64encode(f"{self.client_id}:{self.client_secret}".encode()).decode()
         r = self.http.post(TOKEN_URL, timeout=30,
                            headers={"Authorization": f"Basic {basic}",
                                     "Content-Type": "application/x-www-form-urlencoded"},
                            data={"grant_type": "client_credentials", "scope": SCOPE})
         if r.status_code != 200:
-            raise EbayError(f"OAuth eBay refusé ({r.status_code}) : {r.text[:300]}")
+            self._auth_error = (f"OAuth eBay refusé ({r.status_code}) : {r.text[:200]} · vérifie les secrets "
+                                "EBAY_CLIENT_ID (App ID) et EBAY_CLIENT_SECRET (Cert ID) du keyset Production")
+            raise EbayError(self._auth_error)
         body = r.json()
         self._token = body["access_token"]
         self._token_exp = time.time() + int(body.get("expires_in", 7200))
