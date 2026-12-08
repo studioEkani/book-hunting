@@ -95,7 +95,9 @@ def scan_momox(conn, ebay, stats, found, refs, market):
         offers, newest = momox.fetch_new(ebay, since)
         matched = 0
         for o in offers:
-            a = judge(conn, o, refs, market)
+            # Momox = 3 000 livres courants par heure : les seuls mots « coffret », « intégrale »...
+            # donneraient du bruit. On n'alerte que sur une valeur connue (référence ou spécialiste).
+            a = judge(conn, o, refs, market, signals=False)
             if a:
                 found.append(a)
             if refs.match(o["title"], o.get("author")) or (market.refs and market.match(o["title"], o.get("author"))):
