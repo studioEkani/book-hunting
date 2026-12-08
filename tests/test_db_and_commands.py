@@ -58,3 +58,17 @@ def test_statut():
     db.finish_run(conn, rid, "partial", errors=["eBay KO"], items_seen=3)
     out = handle_command(conn, "/statut")
     assert "3 annonces vues" in out and "eBay KO" in out
+
+
+def test_add_list_bulk():
+    from bookhunting.commands import add_list, parse_line
+    assert parse_line("Akira tome 1 80€") == ("Akira tome 1", 80.0)
+    assert parse_line("Tintin 12") == ("Tintin 12", None)
+    assert parse_line("- Voyage au bout de la nuit | 150") == ("Voyage au bout de la nuit", 150.0)
+    conn = db.connect(":memory:")
+    out = add_list(conn, "Akira tome 1 80€\nCéline Voyage au bout de la nuit EO\n\nTintin 12\n9782505011002")
+    assert "4 livre(s) ajouté(s)" in out and "1 ISBN" in out
+    akira = db.find_search(conn, "Akira tome 1")
+    assert akira["max_price"] == 80 and akira["category"] == "Manga" and akira["mode"] == "wishlist"
+    assert "déjà présent" in add_list(conn, "Akira tome 1")
+    assert "2 livre(s)" in handle_command(conn, "/liste\nLe Petit Prince EO\nMaus Art Spiegelman")
