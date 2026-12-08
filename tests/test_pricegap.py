@@ -80,14 +80,14 @@ def test_full_run_writes_gap_and_prints_alert(capsys):
     assert stats["watches_checked"] == 1 and stats["gaps_found"] == 1
     gap = conn.execute("SELECT * FROM price_gaps").fetchone()
     assert gap["cheapest_total"] == 8 and gap["reference_value"] == 120 and gap["priority"] == "P1"
-    assert "Écart : 112.00 €" in capsys.readouterr().out
+    assert "8,00 €</b> au lieu de ~120,00 €" in capsys.readouterr().out
 
 
 def test_gap_commands():
     conn = db.connect(":memory:")
     assert "Ajouté" in handle_command(conn, "/suivre 978-2-07-036002-4 | 50")
     assert "Déjà suivi" in handle_command(conn, "/suivre 2070360024")
-    assert "50 %" in handle_command(conn, "/suivis")
+    assert "livres surveillés" in handle_command(conn, "/suivis")
     assert "ajouté" in handle_command(conn, "/offre E1 45 chasse-aux-livres https://cal.fr/x")
     assert "45.00 €" in handle_command(conn, "/ecart 1")
     assert "n'est plus comparé" in handle_command(conn, "/nesuivre 1")

@@ -586,80 +586,53 @@ SOURCE_NAME = {"ammareal": "Ammareal", "bouquinerie-du-sart": "Bouquinerie du Sa
 
 
 def format_alert(a: dict) -> str:
+    from .notify import card
     o, ref, gap = a["offer"], a.get("ref"), a.get("gap")
     title = (ref["title"] if ref else None) or o.get("title")
-    author = (ref["author"] if ref else None) or o.get("author") or "non précisé"
-    lines = [f"<b>{PRIO.get(a['priority'], a['priority'])}</b>"
-             + (" · 🆕 nouveau en stock" if a.get("new_stock") else ""),
-             f"<b>{esc(title)}</b>", f"Auteur : {esc(author)}"]
-    if ref and a["kind"] == "titre_ref":
-        ed = " · ".join(str(x) for x in (ref["publisher"], ref["year"], ref["format"]) if x)
-        lines += [f"Annonce : « {esc(o.get('title') or '')} »",
-                  f"Référence rapprochée : ISBN {ref['isbn']} · {esc(ed or 'édition non précisée')} "
-                  "(rapprochement par le titre : édition à confirmer)"]
-    elif ref:
-        ed = " · ".join(str(x) for x in (ref["publisher"], ref["year"], ref["format"]) if x)
-        lines += [f"ISBN : {ref['isbn']} (édition exacte : ISBN identique)", f"Édition : {esc(ed or 'non précisée')}"]
-    elif o.get("isbn"):
-        lines.append(f"ISBN : {o['isbn']}")
-    lines += [f"Prix d'achat : <b>{o['price']:.2f} €</b> · {esc(o.get('condition') or 'état non précisé')}",
-              f"Frais : port inclus ({o['shipping']:.2f} € vers la France)" if o.get("shipping") is not None
-              else "Frais : port non inclus (à vérifier sur le site)"]
+    author = (ref["author"] if ref else None) or o.get("author")
+    edition = None
+    if ref:
+        edition = " · ".join(str(x) for x in (ref["publisher"], ref["year"], ref["format"]) if x) or None
+    buy = o["price"]
+    ref_price, ref_label, margin = None, "", None
     mk = a.get("market")
     if a.get("value"):
-        lines += [f"Valeur de référence : médiane {a['value']:.2f} € sur {a['n_values']} prix affichés connus "
-                  "pour cette référence (eBay, Chasse aux Livres, tes saisies), pas des ventes conclues",
-                  f"<b>Marge nette possible : {pricegap.net_margin(a['value'], o['price']):.2f} €</b> SI c'est la "
-                  f"même édition (hypothèse {pricegap.RESALE_FEE_RATE:.0%} de frais de revente)"]
+        ref_price = a["value"]
+        ref_label = f"médiane de {a['n_values']} prix affichés pour ce livre (pas des ventes conclues)"
     elif mk:
-        lines += [f"Prix chez un spécialiste : {mk['price_eur']:.2f} € ({esc(mk['site'] or 'viaLibri')}"
-                  f"{', ' + mk['country'] if mk['country'] else ''}) pour « {esc((mk['title'] or '')[:90])} »"
-                  + (f", édition {mk['year']}" if mk["year"] else ""),
-                  "Ce prix est affiché, pas vendu ; l'édition et l'état peuvent différer",
-                  f"Marge nette possible : {pricegap.net_margin(mk['price_eur'], o['price']):.2f} € "
-                  f"SI c'est la même édition (hypothèse {pricegap.RESALE_FEE_RATE:.0%} de frais de revente)"]
+        ref_price = mk["price_eur"]
+        ref_label = f"proposé {mk['price_eur']:.0f} € chez {mk['site'] or 'un libraire spécialisé'} (prix affiché)"
     elif gap and gap.reference:
-        lines += [f"Prix comparables : médiane {gap.reference:.2f} € sur {gap.n_offers - 1} offres affichées "
-                  "(pas des ventes conclues)",
-                  f"<b>Marge nette estimée : {gap.net_margin:.2f} €</b> (écart {gap.gap_pct:.0f} %, "
-                  f"hypothèse {pricegap.RESALE_FEE_RATE:.0%} de frais de revente, port d'achat à vérifier)"]
-    else:
-        lines += ["Prix comparables : pas encore assez d'offres mesurées",
-                  "Marge : non calculable (aucune estimation inventée)"]
-    if a["kind"] == "titre_ref":
-        conf = "moyenne : titre et auteur identiques à une référence de la base, édition à confirmer"
-    elif a["kind"] == "marche_specialiste":
-        conf = "faible à moyenne : rapprochement par titre et auteur, édition à confirmer"
-    elif a["kind"] == "ecart":
-        conf = "bonne : ISBN identique, écart mesuré"
-    elif a["kind"] == "reference_bas_prix":
-        conf = "moyenne : édition exacte, mais valeur de marché non mesurée"
-    else:
-        conf = "faible : référence inconnue, signaux dans le titre seulement"
-    lines.append(f"Confiance : {conf}")
-    if ref:
-        why = []
-        if ref["signal"] == "recherche":
-            why.append("épuisé et parmi les plus recherchés sur Chasse aux Livres"
-                       + (f" (rang {ref['best_rank']} de sa liste)" if ref["best_rank"] else ""))
-        elif ref["signal"] == "ecart_ebay":
-            why.append("non documentée : repérée par l'écart avec les offres eBay du même ISBN")
-        if ref["publisher_price"]:
-            why.append(f"prix éditeur d'origine {ref['publisher_price']:.2f} €")
-        lines.append("Rareté : " + esc(" · ".join(why) or "référence de la base"))
+        ref_price = gap.reference
+        ref_label = f"médiane de {gap.n_offers - 1} autres offres (prix affichés)"
+    if ref_price:
+        margin = pricegap.net_margin(ref_price, buy)
+    conf = {"ecart": "bonne (même ISBN, écart mesuré)",
+            "titre_ref": "moyenne (même titre et auteur, édition à confirmer)",
+            "marche_specialiste": "moyenne-faible (rapprochement par titre, édition à confirmer)",
+            "reference_bas_prix": "moyenne (bonne édition, valeur pas encore mesurée)"}.get(
+        a["kind"], "faible (signaux dans le titre seulement)")
+    why = []
+    if ref and ref["signal"] == "recherche":
+        why.append("épuisé et très recherché sur Chasse aux Livres"
+                   + (f" (n°{ref['best_rank']})" if ref["best_rank"] else ""))
     elif mk:
-        lines.append("Rareté : titre proposé par les libraires spécialisés (archive viaLibri)")
+        why.append("titre vendu par des libraires spécialisés")
     elif a.get("assessment"):
-        lines.append("Signaux : " + esc(" · ".join(a["assessment"].reasons)))
-    lines += [f"Source : {esc(SOURCE_NAME.get(o['source'], o['source']))}",
-              f"Détecté : {datetime.now(timezone.utc).strftime('%d/%m/%Y %H:%M')} UTC",
-              "<b>À vérifier :</b> état réel, complétude, frais de port"
-              + (" · comparer les prix sur la fiche Chasse aux Livres" if ref and ref["source_url"] else "")]
-    return "\n".join(lines)
+        why += [r.split(" (")[0] for r in a["assessment"].reasons][:3]
+    if a.get("new_stock"):
+        why.append("vient d'arriver en stock")
+    return card(priority=a["priority"], title=title or "", author=author,
+                isbn=(ref["isbn"] if ref else o.get("isbn")), edition=edition, condition=o.get("condition"),
+                buy_total=buy, shipping_known=o.get("shipping") is not None,
+                platform=SOURCE_NAME.get(o["source"], o["source"]), url=o["url"],
+                ref_price=ref_price, ref_label=ref_label, margin=margin, confidence=conf,
+                why=", ".join(why), to_check="même édition ? état réel, port")
 
 
 def alert_buttons(a: dict):
-    rows = [[{"text": "🔗 Ouvrir l'annonce", "url": a["offer"]["url"]}]]
+    from .notify import buy_button
+    rows = [buy_button(a["offer"]["url"], SOURCE_NAME.get(a["offer"]["source"], a["offer"]["source"]).split(" (")[0])]
     if a.get("ref") and a["ref"]["source_url"]:
         rows.append([{"text": "📊 Comparer sur Chasse aux Livres", "url": a["ref"]["source_url"]}])
     if a.get("market"):

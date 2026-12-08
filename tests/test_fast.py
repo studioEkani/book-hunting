@@ -98,7 +98,7 @@ def test_leboncoin_mail_to_alert(capsys):
     stats = fast.run(conn, mailbox=box)
     out = capsys.readouterr().out
     assert stats["alerts"] == 1 and box.read == [0]
-    assert "Voyage au bout de la nuit" in out and "15.00 €" in out and "450.00 €" in out
+    assert "Voyage au bout de la nuit" in out and "15,00 €" in out and "450,00 €" in out
     assert "Leboncoin" in out
     assert conn.execute("SELECT parsed FROM mail_samples").fetchone()[0] == 2
     # même e-mail relu : pas de deuxième alerte
@@ -142,8 +142,8 @@ def test_momox_title_match_with_cal_prices(capsys):
     stats = fast.run(conn, ebay=ebay)
     out = capsys.readouterr().out
     assert ebay.calls[0]["sellers"] == momox.SELLERS
-    assert stats["alerts"] == 1 and "P2" in out and "édition à confirmer" in out and "6.90 €" in out
-    assert "médiane 87.50 €" in out
+    assert stats["alerts"] == 1 and "P2" in out and "édition à confirmer" in out and "6,90 €" in out
+    assert "~87,50 €" in out
     # passage suivant : curseur avancé, rien de neuf
     assert fast.run(conn, ebay=FakeEbay([item]))["alerts"] == 0
 
