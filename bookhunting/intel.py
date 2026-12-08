@@ -353,6 +353,7 @@ def scan_ammareal(conn, client, stats, found):
 
 
 # ---------- découverte par écart eBay ----------
+DISCOVERY_MIN_PCT, DISCOVERY_MIN_EUR = 50.0, 20.0
 EBAY_DISCOVERY_PER_RUN = 25     # 25 recherches eBay FR par passage, 12 passages/jour = 300 appels/jour
 INTEREST_TAGS = re.compile(r"bd|bande|manga|comics|art|photo|beaux livres|collection|ancien|esot", re.I)
 
@@ -386,6 +387,9 @@ def discover_with_ebay(conn, ebay, pool, stats, found, rates=None):
             continue                    # déjà comparé lors d'un passage précédent
         label = " · ".join(x for x in (o.get("title"), o.get("author")) if x)[:120]
         wid, _ = pricegap.add_watch(conn, o["isbn"], origin="decouverte", label=label)
+        # découverte sans base : on exige un écart plus net (pas de livres ordinaires)
+        conn.execute("UPDATE price_watches SET min_gap_pct=?, min_gap_eur=? WHERE id=?",
+                     (DISCOVERY_MIN_PCT, DISCOVERY_MIN_EUR, wid))
         watch = conn.execute("SELECT * FROM price_watches WHERE id=?", (wid,)).fetchone()
         errors: list[str] = []
         ebay_found = pricegap.ebay_offers(ebay, watch, ["EBAY_FR"], rates, errors)
@@ -462,7 +466,7 @@ def format_alert(a: dict) -> str:
     lines += [f"Source : {esc(SOURCE_NAME.get(o['source'], o['source']))}",
               f"Détecté : {datetime.now(timezone.utc).strftime('%d/%m/%Y %H:%M')} UTC",
               "<b>À vérifier :</b> état réel, complétude, frais de port"
-              + (" · comparer les prix sur la fiche Chasse aux Livres" if ref else "")]
+              + (" · comparer les prix sur la fiche Chasse aux Livres" if ref and ref["source_url"] else "")]
     return "\n".join(lines)
 
 
