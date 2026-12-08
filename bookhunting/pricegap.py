@@ -239,6 +239,16 @@ def add_manual_offer(conn, watch_id, price, source="manuel", url=None, condition
 
 
 # ---------- calcul de l'écart ----------
+# Critères d'Aline (8/12/2026) : achat total jamais au-dessus de 200 €, et au moins
+# 30 € de marge NETTE. Marge nette = valeur de référence - frais de revente - coût d'achat.
+BUDGET_MAX = 200.0
+MIN_NET_MARGIN = 30.0
+RESALE_FEE_RATE = 0.15          # hypothèse affichée dans l'alerte : commission + frais de la plateforme de revente
+
+
+def net_margin(reference: float, purchase_total: float) -> float:
+    return round(reference * (1 - RESALE_FEE_RATE) - purchase_total, 2)
+
 @dataclass
 class Gap:
     n_offers: int
@@ -247,6 +257,7 @@ class Gap:
     new_price: float | None = None
     gap_eur: float | None = None
     gap_pct: float | None = None
+    net_margin: float | None = None
     priority: str | None = None
     reasons: list[str] = field(default_factory=list)
     to_check: list[str] = field(default_factory=list)
@@ -276,9 +287,13 @@ def compute_gap(offers: list[dict], min_gap_pct=40.0, min_gap_eur=10.0) -> Gap:
                     "Commissions de revente non déduites"]
     if gap.gap_pct >= 85:
         gap.to_check.insert(0, "Écart énorme : vérifier qu'il ne s'agit pas d'un tome seul, d'un lot ou d'une autre édition")
-    if gap.gap_pct >= 60 and gap.gap_eur >= 30:
+    gap.net_margin = net_margin(ref, cheapest["total_eur"])
+    if cheapest["total_eur"] > BUDGET_MAX:
+        gap.reasons.append(f"Au-dessus de ton budget de {BUDGET_MAX:.0f} € : pas d'alerte")
+        return gap
+    if gap.gap_pct >= 60 and gap.net_margin >= max(50.0, MIN_NET_MARGIN):
         gap.priority = "P1"
-    elif gap.gap_pct >= min_gap_pct and gap.gap_eur >= min_gap_eur:
+    elif gap.gap_pct >= min_gap_pct and gap.net_margin >= max(MIN_NET_MARGIN, min_gap_eur):
         gap.priority = "P2"
     return gap
 
@@ -355,7 +370,7 @@ def format_gap_alert(watch, gap: Gap) -> str:
         f"État : {esc(c.get('condition') or 'non précisé')}",
         f"Médiane des autres offres : {gap.reference:.2f} € ({gap.n_offers - 1} offres)",
         f"<b>Écart : {gap.gap_eur:.2f} € ({gap.gap_pct:.0f} %)</b>",
-        f"Marge brute indicative : {gap.gap_eur:.2f} € avant commissions de revente",
+        f"<b>Marge nette estimée : {gap.net_margin:.2f} €</b> (hypothèse : {RESALE_FEE_RATE:.0%} de frais de revente)",
     ]
     if gap.new_price:
         lines.append(f"Prix neuf éditeur : {gap.new_price:.2f} €")

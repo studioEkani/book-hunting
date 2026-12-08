@@ -204,7 +204,7 @@ def evaluate(conn, offer: dict, ref) -> dict | None:
     if gap.priority and cheapest_is_this:
         return {"kind": "ecart", "priority": gap.priority, "offer": offer, "ref": ref, "gap": gap,
                 "new_stock": new_stock}
-    if ref["signal"] == "recherche" and offer["price"] <= LOW_PRICE_EUR and new_stock:
+    if ref["signal"] == "recherche" and offer["price"] <= LOW_PRICE_EUR and new_stock:  # ≤ 20 €, donc < budget
         return {"kind": "reference_bas_prix", "priority": "P3", "offer": offer, "ref": ref, "gap": gap,
                 "new_stock": new_stock}
     return None
@@ -389,7 +389,7 @@ def scan_ammareal(conn, client, stats, found, market=None):
 # ---------- marché des spécialistes (viaLibri) ----------
 VIALIBRI_PER_RUN = 50           # fiches viaLibri lues par passage (Crawl-delay 2 s respecté)
 MARKET_MIN_EUR = 40.0           # en dessous, ce n'est pas un livre « recherché » pour nous
-MARKET_RATIO = 5.0              # le spécialiste doit afficher au moins 5 fois le prix du généraliste
+MARKET_RATIO = 3.0              # le spécialiste doit afficher au moins 3 fois le prix du généraliste
 NOISE = STOP | {"edition", "originale", "first", "signed", "signe", "signee", "dedicace", "envoi", "auteur", "eo",
                 "tirage", "numerote", "limited", "rare", "book", "livre", "vintage", "dos", "rouge", "bleu",
                 "couverture", "rigide", "souple", "francais", "french", "tbe", "bon", "etat", "tres", "near", "fine",
@@ -497,7 +497,12 @@ class MarketIndex:
 
 
 def market_alert(offer, market) -> dict | None:
-    if offer.get("price") is None or market["price_eur"] < max(MARKET_MIN_EUR, MARKET_RATIO * offer["price"]):
+    price = offer.get("price")
+    if price is None or price > pricegap.BUDGET_MAX:
+        return None
+    if market["price_eur"] < max(MARKET_MIN_EUR, MARKET_RATIO * price):
+        return None
+    if pricegap.net_margin(market["price_eur"], price) < pricegap.MIN_NET_MARGIN:
         return None
     return {"kind": "marche_specialiste", "priority": "P3", "offer": offer, "ref": None, "market": market,
             "new_stock": True}
@@ -509,7 +514,7 @@ def year_of(text) -> int | None:
 
 
 # ---------- découverte par écart eBay ----------
-DISCOVERY_MIN_PCT, DISCOVERY_MIN_EUR = 50.0, 20.0
+DISCOVERY_MIN_PCT, DISCOVERY_MIN_EUR = 50.0, pricegap.MIN_NET_MARGIN
 EBAY_DISCOVERY_PER_RUN = 25     # 25 recherches eBay FR par passage, 12 passages/jour = 300 appels/jour
 INTEREST_TAGS = re.compile(r"bd|bande|manga|comics|art|photo|beaux livres|collection|ancien|esot", re.I)
 
@@ -599,11 +604,13 @@ def format_alert(a: dict) -> str:
                   f"{', ' + mk['country'] if mk['country'] else ''}) pour « {esc((mk['title'] or '')[:90])} »"
                   + (f", édition {mk['year']}" if mk["year"] else ""),
                   "Ce prix est affiché, pas vendu ; l'édition et l'état peuvent différer",
-                  "Marge : non calculée tant que l'édition exacte n'est pas confirmée"]
+                  f"Marge nette possible : {pricegap.net_margin(mk['price_eur'], o['price']):.2f} € "
+                  f"SI c'est la même édition (hypothèse {pricegap.RESALE_FEE_RATE:.0%} de frais de revente)"]
     elif gap and gap.reference:
         lines += [f"Prix comparables : médiane {gap.reference:.2f} € sur {gap.n_offers - 1} offres affichées "
                   "(pas des ventes conclues)",
-                  f"Marge potentielle : {gap.gap_eur:.2f} € ({gap.gap_pct:.0f} %) avant port et commissions"]
+                  f"<b>Marge nette estimée : {gap.net_margin:.2f} €</b> (écart {gap.gap_pct:.0f} %, "
+                  f"hypothèse {pricegap.RESALE_FEE_RATE:.0%} de frais de revente, port d'achat à vérifier)"]
     else:
         lines += ["Prix comparables : pas encore assez d'offres mesurées",
                   "Marge : non calculable (aucune estimation inventée)"]
