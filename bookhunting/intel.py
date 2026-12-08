@@ -26,6 +26,7 @@ from .polite import OutOfTime, PoliteClient, RobotsDisallowed, SourceBlocked
 from .scoring import assess, fold
 from .sources import chasseauxlivres as cal
 from .sources import shops
+from .sources import vialibri
 from .telegram import TelegramError, esc
 
 log = logging.getLogger(__name__)
@@ -214,7 +215,7 @@ def ref_for(conn, isbn):
 
 
 # ---------- moteur B : nouveaux stocks ----------
-def scan_bourse(conn, client, stats, found):
+def scan_bourse(conn, client, stats, found, market=None):
     src = "bourse-aux-livres"
     method = "Flux public Shopify /products.json (nouveautés)"
     if not source_available(conn, src):
@@ -232,6 +233,10 @@ def scan_bourse(conn, client, stats, found):
                     found.append(alert)
             elif o.get("isbn"):
                 stats.setdefault("pool", []).append(o)
+                m = market and market.match(o.get("title"), o.get("author"), o.get("year"))
+                a = m and market_alert(o, m)
+                if a:
+                    found.append(a)
         stats["offers_seen"] += len(offers)
         stats["ref_hits"] += hits
         row = source_get(conn, src)
@@ -244,7 +249,7 @@ def scan_bourse(conn, client, stats, found):
         source_update(conn, src, method, last_run=_ts(), last_error=str(exc))
 
 
-def scan_sart(conn, client, stats, found):
+def scan_sart(conn, client, stats, found, market=None):
     src = "bouquinerie-du-sart"
     method = "Sitemap produits (EAN dans l'URL) + fiche JSON-LD des références trouvées"
     if not source_available(conn, src):
@@ -258,6 +263,16 @@ def scan_sart(conn, client, stats, found):
         known = {r["isbn"] for r in conn.execute("SELECT isbn FROM shop_stock WHERE source=? AND in_stock=1",
                                                   (src,))}
         matches = [(isbn, url) for isbn, url in index.items() if isbn in refs]
+        market_hits = []
+        if market and market.refs:
+            seen_market = {r["url"] for r in conn.execute("SELECT url FROM shop_stock WHERE source=?", (src,))}
+            for isbn, url in index.items():
+                if isbn in refs or url in seen_market:
+                    continue
+                slug = url.rsplit("/", 1)[-1].split(",ean-")[0]
+                m = market.match(slug.replace("-", " "), min_words=3)
+                if m:
+                    market_hits.append((isbn, url, m))
         # références qui ont disparu du catalogue = vendues
         for isbn in known - set(index):
             conn.execute("UPDATE shop_stock SET in_stock=0 WHERE source=? AND isbn=?", (src, isbn))
@@ -273,6 +288,16 @@ def scan_sart(conn, client, stats, found):
                 alert = evaluate(conn, o, ref_for(conn, isbn))
                 if alert:
                     found.append(alert)
+        for isbn, url, m in market_hits[:PAGES_PER_SOURCE]:
+            if client.time_left() < 15:
+                break
+            o = shops.parse_product_jsonld(client.get(url).text, src)
+            if o and o.get("available"):
+                record_stock(conn, o)
+                m2 = market.match(o.get("title"), o.get("author"), min_words=2)
+                a = m2 and market_alert(o, m2)
+                if a:
+                    found.append(a)
         stats["offers_seen"] += len(index)
         stats["ref_hits"] += len(matches)
         pending = any(i not in known for i, _ in matches) and fetched >= PAGES_PER_SOURCE
@@ -299,7 +324,7 @@ def _title_words(title: str) -> set[str]:
     return {w for w in re.findall(r"[a-z0-9]+", fold(main)) if (len(w) >= 3 or w.isdigit()) and w not in STOP}
 
 
-def scan_ammareal(conn, client, stats, found):
+def scan_ammareal(conn, client, stats, found, market=None):
     src = "ammareal"
     method = "Dernier sitemap catalogue (nouveaux articles) + fiche JSON-LD (gtin13)"
     if not source_available(conn, src):
@@ -314,10 +339,13 @@ def scan_ammareal(conn, client, stats, found):
         candidates = []
         for item_id, slug, url in items:
             i = slug_matches_ref(slug, [w if len(w) >= 2 else set() for w in ref_words])
+            m = market.match(slug.replace("-", " "), min_words=3) if market else None
             if i is not None:
                 candidates.append((0, url, refs[i]))
+            elif m:
+                candidates.append((1, url, m))
             elif SIGNAL_SLUG.search(slug):
-                candidates.append((1, url, None))
+                candidates.append((2, url, None))
         fetched = 0
         for _, url, ref in sorted(candidates, key=lambda c: c[0]):
             if fetched >= PAGES_PER_SOURCE or client.time_left() < 15:
@@ -327,6 +355,12 @@ def scan_ammareal(conn, client, stats, found):
             if not o or not o.get("available"):
                 continue
             exact = ref_for(conn, o.get("isbn"))
+            if isinstance(ref, dict):           # correspondance avec une annonce de spécialiste
+                m = market.match(o.get("title"), None, year_of(o.get("publisher")))
+                a = m and market_alert(o, m)
+                if a:
+                    found.append(a)
+                continue
             if exact:                       # ISBN exact = même édition que la référence
                 stats["ref_hits"] += 1
                 alert = evaluate(conn, o, exact)
@@ -350,6 +384,115 @@ def scan_ammareal(conn, client, stats, found):
         stats["errors"].append(str(exc))
     except (OutOfTime, RobotsDisallowed) as exc:
         source_update(conn, src, method, last_run=_ts(), last_error=str(exc))
+
+
+# ---------- marché des spécialistes (viaLibri) ----------
+VIALIBRI_PER_RUN = 30           # fiches viaLibri lues par passage (Crawl-delay 2 s respecté)
+MARKET_MIN_EUR = 40.0           # en dessous, ce n'est pas un livre « recherché » pour nous
+MARKET_RATIO = 5.0              # le spécialiste doit afficher au moins 5 fois le prix du généraliste
+NOISE = STOP | {"edition", "originale", "first", "signed", "signe", "signee", "dedicace", "envoi", "auteur", "eo",
+                "tirage", "numerote", "limited", "rare", "book", "livre", "vintage", "dos", "rouge", "bleu",
+                "couverture", "rigide", "souple", "francais", "french", "tbe", "bon", "etat", "tres", "near", "fine",
+                "hardcover", "paperback", "broche", "relie", "copy", "exemplaire", "printing", "print", "vol",
+                "par", "from", "with", "illustre", "illustrations", "complete", "set", "lot", "ancien", "old"}
+
+
+def keywords(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z]+", fold(text or "")) if len(w) >= 3 and w not in NOISE}
+
+
+def collect_vialibri(conn, client, stats):
+    """Lit le sitemap d'archive de la veille et quelques fiches par passage."""
+    src = "vialibri"
+    method = "Sitemap d'archive quotidien + fiches /years/books (JSON-LD), Crawl-delay 2 s"
+    if not source_available(conn, src):
+        return
+    state = cursor(conn, src, {}) or {}
+    day = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
+    rates = pricegap.eur_rates(conn)
+    try:
+        if state.get("day") != day:
+            urls = vialibri.parse_sitemap(client.get(f"{vialibri.BASE}/sitemap-archive-{day}.xml").text)
+            todo = [u for u in urls if vialibri.interesting(u)]
+            # les mentions bibliophiliques d'abord
+            todo.sort(key=lambda u: not vialibri.SIGNAL.search(u.rsplit("/", 1)[-1]))
+            state = {"day": day, "todo": todo, "pos": 0, "listed": len(urls)}
+        added = 0
+        while state["pos"] < len(state["todo"]) and added < VIALIBRI_PER_RUN and client.time_left() > 25:
+            url = state["todo"][state["pos"]]
+            state["pos"] += 1
+            if conn.execute("SELECT 1 FROM market_refs WHERE url=?", (url,)).fetchone():
+                continue
+            b = vialibri.parse_book(client.get(url).text)
+            added += 1
+            if not b:
+                continue
+            price_eur = pricegap.to_eur(b["price"], b["currency"], rates)
+            if price_eur is None or price_eur < MARKET_MIN_EUR:
+                continue
+            conn.execute(
+                "INSERT OR IGNORE INTO market_refs(source, url, title, author, year, price, currency, price_eur,"
+                " site, seller, country, isbn, keywords, seen_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (src, url, b["title"], b["author"], b["year"], b["price"], b["currency"], price_eur, b["site"],
+                 b["seller"], b["country"], pricegap.normalize_isbn(b.get("isbn") or ""),
+                 " ".join(sorted(keywords(b["title"]) | keywords(b["author"]))), db.now()))
+            conn.commit()
+            stats["market_new"] = stats.get("market_new", 0) + 1
+        total = conn.execute("SELECT COUNT(*) FROM market_refs").fetchone()[0]
+        source_update(conn, src, method, status="ok", last_run=_ts(), last_ok=_ts(), last_error=None,
+                      refs_total=total, cursor=json.dumps(state))
+    except SourceBlocked as exc:
+        source_update(conn, src, method, status="bloque", last_run=_ts(), last_error=str(exc), blocked_until=_ts(24))
+        stats["errors"].append(str(exc))
+    except (OutOfTime, RobotsDisallowed) as exc:
+        source_update(conn, src, method, last_run=_ts(), last_error=str(exc), cursor=json.dumps(state))
+
+
+class MarketIndex:
+    """Index inversé mot -> annonces de spécialistes, pour rapprocher des titres."""
+    def __init__(self, conn):
+        self.refs = [dict(r) for r in conn.execute("SELECT * FROM market_refs").fetchall()]
+        self.by_word: dict[str, list[int]] = {}
+        for i, r in enumerate(self.refs):
+            r["kw"] = set((r["keywords"] or "").split())
+            for w in r["kw"]:
+                self.by_word.setdefault(w, []).append(i)
+
+    def match(self, title: str, author: str | None = None, year: int | None = None, min_words=2):
+        """Renvoie l'annonce spécialiste qui correspond au titre du généraliste, ou None.
+        Règle : presque tous les mots du titre court se retrouvent dans le titre du spécialiste,
+        l'auteur aussi s'il est connu, et l'année ne contredit pas (édition différente)."""
+        words = keywords(title)
+        if len(words) < min_words or not self.refs:
+            return None
+        cands = {i for w in words for i in self.by_word.get(w, [])}
+        best = None
+        for i in cands:
+            r = self.refs[i]
+            common = words & r["kw"]
+            if len(common) < max(min_words, round(0.8 * len(words))):
+                continue
+            if author:
+                surname = [w for w in keywords(author) if len(w) >= 4]
+                if surname and not (set(surname) & r["kw"]):
+                    continue
+            if year and r["year"] and abs(year - r["year"]) > 2:
+                continue
+            if best is None or len(common) > len(best[1]):
+                best = (r, common)
+        return best[0] if best else None
+
+
+def market_alert(offer, market) -> dict | None:
+    if offer.get("price") is None or market["price_eur"] < max(MARKET_MIN_EUR, MARKET_RATIO * offer["price"]):
+        return None
+    return {"kind": "marche_specialiste", "priority": "P3", "offer": offer, "ref": None, "market": market,
+            "new_stock": True}
+
+
+def year_of(text) -> int | None:
+    m = re.search(r"\b(1[5-9]\d\d|20[0-2]\d)\b", str(text or ""))
+    return int(m.group(1)) if m else None
 
 
 # ---------- découverte par écart eBay ----------
@@ -418,7 +561,7 @@ def discover_with_ebay(conn, ebay, pool, stats, found, rates=None):
 
 # ---------- Telegram ----------
 PRIO = {"P1": "🔴 P1 · opportunité forte", "P2": "🟠 P2 · opportunité intéressante",
-        "P3": "🟡 P3 · référence recherchée à petit prix, à vérifier"}
+        "P3": "🟡 P3 · titre recherché à petit prix, à vérifier"}
 SOURCE_NAME = {"ammareal": "Ammareal", "bouquinerie-du-sart": "Bouquinerie du Sart",
                "bourse-aux-livres": "La Bourse aux Livres"}
 
@@ -437,14 +580,23 @@ def format_alert(a: dict) -> str:
         lines.append(f"ISBN : {o['isbn']}")
     lines += [f"Prix d'achat : <b>{o['price']:.2f} €</b> · {esc(o.get('condition') or 'état non précisé')}",
               "Frais : port non inclus (à vérifier sur le site)"]
-    if gap and gap.reference:
+    mk = a.get("market")
+    if mk:
+        lines += [f"Prix chez un spécialiste : {mk['price_eur']:.2f} € ({esc(mk['site'] or 'viaLibri')}"
+                  f"{', ' + mk['country'] if mk['country'] else ''}) pour « {esc((mk['title'] or '')[:90])} »"
+                  + (f", édition {mk['year']}" if mk["year"] else ""),
+                  "Ce prix est affiché, pas vendu ; l'édition et l'état peuvent différer",
+                  "Marge : non calculée tant que l'édition exacte n'est pas confirmée"]
+    elif gap and gap.reference:
         lines += [f"Prix comparables : médiane {gap.reference:.2f} € sur {gap.n_offers - 1} offres affichées "
                   "(pas des ventes conclues)",
                   f"Marge potentielle : {gap.gap_eur:.2f} € ({gap.gap_pct:.0f} %) avant port et commissions"]
     else:
         lines += ["Prix comparables : pas encore assez d'offres mesurées",
                   "Marge : non calculable (aucune estimation inventée)"]
-    if a["kind"] == "ecart":
+    if a["kind"] == "marche_specialiste":
+        conf = "faible à moyenne : rapprochement par titre et auteur, édition à confirmer"
+    elif a["kind"] == "ecart":
         conf = "bonne : ISBN identique, écart mesuré"
     elif a["kind"] == "reference_bas_prix":
         conf = "moyenne : édition exacte, mais valeur de marché non mesurée"
@@ -461,6 +613,8 @@ def format_alert(a: dict) -> str:
         if ref["publisher_price"]:
             why.append(f"prix éditeur d'origine {ref['publisher_price']:.2f} €")
         lines.append("Rareté : " + esc(" · ".join(why) or "référence de la base"))
+    elif mk:
+        lines.append("Rareté : titre proposé par les libraires spécialisés (archive viaLibri)")
     elif a.get("assessment"):
         lines.append("Signaux : " + esc(" · ".join(a["assessment"].reasons)))
     lines += [f"Source : {esc(SOURCE_NAME.get(o['source'], o['source']))}",
@@ -474,6 +628,8 @@ def alert_buttons(a: dict):
     rows = [[{"text": "🔗 Ouvrir l'annonce", "url": a["offer"]["url"]}]]
     if a.get("ref") and a["ref"]["source_url"]:
         rows.append([{"text": "📊 Comparer sur Chasse aux Livres", "url": a["ref"]["source_url"]}])
+    if a.get("market"):
+        rows.append([{"text": "📚 Voir l'annonce du spécialiste", "url": a["market"]["url"]}])
     return rows
 
 
@@ -509,12 +665,17 @@ def run(conn, tg=None, chat_id=None, time_budget=150.0, client=None, ebay=None) 
     stats = {"refs_seen": 0, "refs_new": 0, "offers_seen": 0, "ref_hits": 0, "alerts": 0, "errors": []}
     client = client or PoliteClient(min_delay=3.0, time_budget=time_budget)
     found: list[dict] = []
-    for step in (refresh_knowledge_base,):
-        step(conn, client, stats)
+    refresh_knowledge_base(conn, client, stats)
+    collect_vialibri(conn, client, stats)
+    market = MarketIndex(conn)
+    log.info("Marché spécialistes : %d annonce(s) en base", len(market.refs))
+    for r in sorted(market.refs, key=lambda r: -r["price_eur"])[:15]:
+        log.info("  %8.2f € · %s · %s · %s · %s", r["price_eur"], (r["title"] or "")[:70], r["author"] or "?",
+                 r["year"] or "?", r["site"] or "")
     for scan in (scan_bourse, scan_ammareal, scan_sart):
         if client.time_left() > 20:
             before = (stats["offers_seen"], stats["ref_hits"], len(found))
-            scan(conn, client, stats, found)
+            scan(conn, client, stats, found, market)
             log.info("%s : %d offre(s) lue(s), %d sur une référence, %d alerte(s) candidate(s)",
                      scan.__name__.replace("scan_", ""), stats["offers_seen"] - before[0],
                      stats["ref_hits"] - before[1], len(found) - before[2])

@@ -212,3 +212,39 @@ def test_alerts_kept_when_chat_unknown():
     stats = {"errors": [], "alerts": 0}
     intel.send_alerts(conn, [a], object(), None, stats)
     assert stats["alerts"] == 0 and not conn.execute("SELECT 1 FROM intel_alerts").fetchone()
+
+
+from bookhunting.sources import vialibri
+
+
+def test_vialibri_parsing_and_filter():
+    b = vialibri.parse_book(read("vialibri_book.html"))
+    assert b["year"] == 1944 and b["price"] == 4000.0 and b["site"] == "eBay (FR)" and b["country"] == "BE"
+    assert vialibri.interesting("https://www.vialibri.net/years/books/1/1944-tintin-le-crabe-aux-pinces-dor")
+    assert not vialibri.interesting("https://www.vialibri.net/years/books/2/1976-frank-herbert-children-of-dune")
+    assert not vialibri.interesting("https://www.vialibri.net/years/books/3/1975-dargaud-les-aventures-dasterix-lot-6")
+
+
+def add_market(conn, title, author, year, price):
+    conn.execute("INSERT INTO market_refs(source, url, title, author, year, price, currency, price_eur, site,"
+                 " country, keywords, seen_at) VALUES('vialibri', ?, ?, ?, ?, ?, 'EUR', ?, 'AbeBooks', 'FR', ?, ?)",
+                 (f"https://www.vialibri.net/years/books/{abs(hash(title))}/x", title, author, year, price, price,
+                  " ".join(sorted(intel.keywords(title) | intel.keywords(author))), db.now()))
+
+
+def test_market_match_and_alert(capsys):
+    conn = db.connect(":memory:")
+    add_market(conn, "Tintin le crabe aux pinces d'or de Hergé A22 De 1944 Dos Rouge", None, 1944, 4000)
+    add_market(conn, "Les chants de Maldoror, édition originale, envoi signé", "Lautréamont", 1938, 350)
+    idx = intel.MarketIndex(conn)
+    assert idx.match("Le crabe aux pinces d'or", "Hergé", 1944)["year"] == 1944
+    assert idx.match("Le crabe aux pinces d'or", "Hergé", 1985) is None        # autre édition
+    assert idx.match("Les chants de Maldoror", "Isidore Ducasse") is None          # auteur différent
+    assert idx.match("Le crabe", None) is None                                    # trop court
+    o = {"source": "bourse-aux-livres", "offer_id": "GD-1", "isbn": None, "title": "Les chants de Maldoror",
+         "author": "Lautréamont", "url": "https://labourseauxlivres.fr/products/1", "price": 6.0}
+    a = intel.market_alert(o, idx.match(o["title"], o["author"]))
+    assert a and a["priority"] == "P3"
+    text = intel.format_alert(a)
+    assert "Prix chez un spécialiste : 350.00 €" in text and "édition à confirmer" in text
+    assert intel.market_alert({**o, "price": 90.0}, idx.match(o["title"], o["author"])) is None   # écart trop faible

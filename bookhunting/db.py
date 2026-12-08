@@ -232,6 +232,24 @@ CREATE TABLE IF NOT EXISTS source_state (
     cursor TEXT
 );
 
+CREATE TABLE IF NOT EXISTS market_refs (
+    id INTEGER PRIMARY KEY,
+    source TEXT NOT NULL,            -- vialibri
+    url TEXT NOT NULL UNIQUE,
+    title TEXT,
+    author TEXT,
+    year INTEGER,
+    price REAL,                      -- prix AFFICHÉ par le spécialiste (pas une vente conclue)
+    currency TEXT,
+    price_eur REAL,
+    site TEXT,                       -- site du vendeur (AbeBooks, eBay FR, libraire...)
+    seller TEXT,
+    country TEXT,
+    isbn TEXT,
+    keywords TEXT,                   -- mots-clés du titre, pour le rapprochement
+    seen_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS intel_alerts (
     id INTEGER PRIMARY KEY,
     key TEXT NOT NULL UNIQUE,        -- dédoublonnage : source + offre
