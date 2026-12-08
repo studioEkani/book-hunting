@@ -126,7 +126,10 @@ def assess(listing: dict, search: dict) -> Assessment:
     to_check.append("Frais éventuels de protection acheteur / douane non inclus")
 
     if score >= 70:
-        prio = "P1"
+        # P1 = « opportunité forte » : réservé aux annonces dont l'écart de prix est
+        # vérifié par des comparables (module écarts de prix). Ici, aucun comparable.
+        prio = "P2"
+        reasons.append("Plafonné à P2 : pas encore de prix comparables vérifiés")
     elif score >= 45:
         prio = "P2"
     elif score >= 25:

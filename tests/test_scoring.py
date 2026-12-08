@@ -11,9 +11,9 @@ def test_fold_removes_accents():
     assert fold("Édition Dédicacée") == "edition dedicacee"
 
 
-def test_strong_signals_give_p1():
+def test_strong_signals_capped_at_p2_without_comparables():
     a = assess(item("Céline Voyage au bout de la nuit EO 1932 envoi autographe"), OPP)
-    assert a.priority == "P1"
+    assert a.priority == "P2"
     assert any("Signé" in r for r in a.reasons)
     assert any("Édition originale" in r for r in a.reasons)
 

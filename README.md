@@ -36,7 +36,7 @@ leurs abréviations et fautes courantes (EO, *edition orginale*, *dédicasse*, t
 1er tirage, série complète, lots à trier…). Les fac-similés, rééditions et ebooks sont pénalisés.
 Wishlist = +30. Dépassement de budget = −40.
 
-- **P1** ≥ 70 : opportunité forte · **P2** ≥ 45 · **P3** ≥ 25 · **P4** : wishlist mais infos insuffisantes (pas d'alerte)
+- **P1** : écart de prix vérifié par des comparables (seul niveau « opportunité forte ») · **P2** ≥ 45 ou mentions fortes sans comparables · **P3** ≥ 25 (stocké, pas d'alerte) · **P4** : infos insuffisantes. Seuls P1 et P2 déclenchent une alerte.
 
 La **valeur marchande** reste « non documentée » tant qu'aucune vente réalisée n'est comparée : le bot n'invente aucune estimation.
 

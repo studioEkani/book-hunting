@@ -146,9 +146,9 @@ def run(settings: Settings) -> int:
                     if a.priority == "P1" and baseline_count < 3:
                         baseline_count += 1
                         to_alert.append((a.score, lid, item, search, a, "new", None))
-                elif state == "new" and a.priority in ("P1", "P2", "P3"):
+                elif state == "new" and a.priority in ("P1", "P2"):
                     to_alert.append((a.score, lid, item, search, a, "new", None))
-                elif (state == "price_drop" and a.priority in ("P1", "P2", "P3")
+                elif (state == "price_drop" and a.priority in ("P1", "P2")
                       and db.already_alerted(conn, lid, "new")):
                     to_alert.append((a.score, lid, item, search, a, "price_drop", old_price))
     log.info("eBay : %d appel(s) API", ebay.calls)
