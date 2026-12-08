@@ -63,7 +63,7 @@ def run(settings: Settings) -> int:
                 log.info("%d commande(s) Telegram traitée(s)", n)
         except TelegramError as exc:
             errors.append(f"Telegram : {exc}")
-        if not chat_id:
+        if not chat_id and not settings.dry_run:
             # Sans destinataire, on ne chasse pas : sinon les annonces seraient
             # enregistrées comme « déjà vues » sans que tu aies reçu d'alerte.
             msg = "Chat Telegram inconnu : envoie /start au bot. Chasse reportée."
