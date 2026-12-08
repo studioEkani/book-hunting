@@ -140,7 +140,7 @@ def test_measured_gap_gives_p1():
     a = intel.evaluate(conn, o, intel.ref_for(conn, "9782505011002"))
     assert a["kind"] == "ecart" and a["priority"] == "P1"
     text = intel.format_alert(a)
-    assert "médiane 120.00 €" in text and "Marge potentielle : 111.00 €" in text
+    assert "médiane 120.00 €" in text and "Marge nette estimée : 93.00 €" in text
 
 
 def test_ammareal_slug_matching():
@@ -198,7 +198,7 @@ def test_discovery_by_ebay_gap(capsys):
     assert a["priority"] == "P1" and a["gap"].reference == 75
     assert intel.ref_for(conn, "9782070648887")["signal"] == "ecart_ebay"     # la base s'enrichit
     text = intel.format_alert(a)
-    assert "Marge potentielle : 68.73 €" in text and "écart avec les offres eBay" in text
+    assert "Marge nette estimée : 57.48 €" in text and "écart avec les offres eBay" in text
     # le livre banal n'est plus recontrôlé, et rien n'est recherché deux fois
     assert conn.execute("SELECT active FROM price_watches WHERE key='isbn:9780553409734'").fetchone()[0] == 0
     intel.discover_with_ebay(conn, ebay, [cheap, banal], stats, [])
@@ -247,4 +247,18 @@ def test_market_match_and_alert(capsys):
     assert a and a["priority"] == "P3"
     text = intel.format_alert(a)
     assert "Prix chez un spécialiste : 350.00 €" in text and "édition à confirmer" in text
-    assert intel.market_alert({**o, "price": 90.0}, idx.match(o["title"], o["author"])) is None   # écart trop faible
+    assert intel.market_alert({**o, "price": 150.0}, idx.match(o["title"], o["author"])) is None  # écart trop faible
+    assert "Marge nette possible : 291.50 €" in text
+
+
+def test_budget_and_net_margin_rules():
+    off = lambda i, t: {"source": f"s{i}", "offer_id": i, "total_eur": t, "kind": "affiche"}
+    # livre à 30 € qui en vaut 150 : marge nette 97.50 € -> P1
+    g = pricegap.compute_gap([off(1, 30), off(2, 140), off(3, 150), off(4, 160)])
+    assert g.net_margin == 97.5 and g.priority == "P1"
+    # marge nette < 30 € -> pas d'alerte
+    g = pricegap.compute_gap([off(1, 10), off(2, 40), off(3, 45), off(4, 50)])
+    assert g.priority is None
+    # au-dessus de 200 € d'achat -> jamais d'alerte, même avec une grosse marge
+    g = pricegap.compute_gap([off(1, 250), off(2, 900), off(3, 1000), off(4, 1100)])
+    assert g.priority is None and "budget" in " ".join(g.reasons)
