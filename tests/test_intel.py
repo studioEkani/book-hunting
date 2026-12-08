@@ -203,3 +203,12 @@ def test_discovery_by_ebay_gap(capsys):
     assert conn.execute("SELECT active FROM price_watches WHERE key='isbn:9780553409734'").fetchone()[0] == 0
     intel.discover_with_ebay(conn, ebay, [cheap, banal], stats, [])
     assert ebay.calls == 2
+
+
+def test_alerts_kept_when_chat_unknown():
+    conn = db.connect(":memory:")
+    a = {"kind": "decouverte", "priority": "P1", "offer": {"source": "ammareal", "offer_id": "1", "price": 5.0,
+                                                           "url": "https://x", "title": "T"}, "ref": None}
+    stats = {"errors": [], "alerts": 0}
+    intel.send_alerts(conn, [a], object(), None, stats)
+    assert stats["alerts"] == 0 and not conn.execute("SELECT 1 FROM intel_alerts").fetchone()

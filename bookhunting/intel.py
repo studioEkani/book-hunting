@@ -478,6 +478,10 @@ def alert_buttons(a: dict):
 
 
 def send_alerts(conn, found, tg, chat_id, stats):
+    if tg and not chat_id:
+        # Chat Telegram inconnu : on n'enregistre rien, l'alerte repartira au passage suivant.
+        stats["errors"].append("Chat Telegram inconnu : envoie /start au bot (alertes gardées en attente)")
+        return
     order = {"P1": 0, "P2": 1, "P3": 2}
     for a in sorted(found, key=lambda a: order.get(a["priority"], 9))[:MAX_ALERTS]:
         o = a["offer"]
