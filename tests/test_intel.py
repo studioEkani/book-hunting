@@ -156,3 +156,12 @@ def test_ammareal_slug_matching():
     intel.scan_ammareal(conn, client, stats, found)
     assert stats["ref_hits"] == 1 and found and found[0]["offer"]["price"] == 6.0
     assert intel.cursor(conn, "ammareal") == 501
+
+
+def test_login_wall_is_treated_as_blocked():
+    conn = db.connect(":memory:")
+    stats = {"refs_seen": 0, "refs_new": 0, "errors": []}
+    login = "<html><head><title>Connexion - Chasse aux livres</title></head><body></body></html>"
+    intel.refresh_knowledge_base(conn, FakeClient({"chasse-aux-livres": login}), stats)
+    row = intel.source_get(conn, "chasse-aux-livres")
+    assert row["status"] == "bloque" and "connect" in row["last_error"]

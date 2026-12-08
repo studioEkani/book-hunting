@@ -117,9 +117,11 @@ def refresh_knowledge_base(conn, client: PoliteClient, stats: dict):
             page = client.get(cal.BASE + path).text
             refs = cal.parse_list(page, path)
             log.info("Chasse aux Livres %s : %d référence(s)", path, len(refs))
-            if not refs:
-                log.warning("Liste vide : %d octets, %d liens /prix/, titre %r", len(page),
-                            page.count('href="/prix/'), page[page.find("<title"):page.find("<title") + 120])
+            if not refs and re.search(r"<title>\s*Connexion", page):
+                # Constaté le 8/12/2026 depuis GitHub Actions : les listes renvoient la page de
+                # connexion aux robots. C'est une restriction d'accès : on ne la contourne pas.
+                raise SourceBlocked("Chasse aux Livres réserve ses listes aux visiteurs connectés "
+                                    "(page de connexion servie au robot)")
             for ref in refs:
                 if upsert_ref(conn, ref, signal):
                     stats["refs_new"] += 1
@@ -145,7 +147,7 @@ def refresh_knowledge_base(conn, client: PoliteClient, stats: dict):
     except SourceBlocked as exc:
         # Captcha ou refus : on ne contourne pas, on réessaie dans 24 h.
         source_update(conn, src, method, status="bloque", last_run=_ts(), last_error=str(exc),
-                      blocked_until=_ts(24), cursor=json.dumps(pos + done))
+                      blocked_until=_ts(24 * 7 if "connect" in str(exc) else 24), cursor=json.dumps(pos + done))
         stats["errors"].append(str(exc))
     except (OutOfTime, RobotsDisallowed) as exc:
         source_update(conn, src, method, last_run=_ts(), cursor=json.dumps(pos + done))
