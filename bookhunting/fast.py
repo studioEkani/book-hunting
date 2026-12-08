@@ -102,7 +102,14 @@ def scan_momox(conn, ebay, stats, found, refs, market):
         intel.source_update(conn, src, method, status="ok", last_run=intel._ts(), last_ok=intel._ts(),
                             last_error=None, offers_total=(row["offers_total"] if row else 0) + len(offers),
                             cursor=json.dumps(newest))
-        log.info("Momox : %d nouveauté(s) lue(s)", len(offers))
+        sellers = {}
+        for o in offers:
+            sellers[o.get("seller")] = sellers.get(o.get("seller"), 0) + 1
+        dates = sorted(o["listed_at"] for o in offers if o.get("listed_at"))
+        log.info("Momox : %d nouveauté(s) lue(s) · vendeurs %s · mises en ligne du %s au %s", len(offers), sellers,
+                 dates[0] if dates else "-", dates[-1] if dates else "-")
+        for o in offers[:5]:
+            log.info("  exemple : %s · %s · %.2f €", o["title"][:70], o.get("author") or "?", o["price"])
     except Exception as exc:  # noqa: BLE001 - une source en panne ne casse pas le passage
         intel.source_update(conn, src, method, status="erreur", last_run=intel._ts(), last_error=str(exc)[:300])
         stats["errors"].append(f"Momox : {exc}")
