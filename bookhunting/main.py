@@ -39,8 +39,13 @@ def test_telegram(settings: Settings) -> int:
     if not chat_id:
         log.error("Aucun chat trouvé : envoie /start à @%s puis relance.", me.get("username"))
         return 2
-    tg.send_text(chat_id, "✅ <b>BOOK HUNTING</b> est connecté à ton bot. Tape /aide pour voir les commandes.")
-    log.info("Message de test envoyé.")
+    from datetime import datetime, timezone
+    stamp = datetime.now(timezone.utc).strftime("%H:%M:%S UTC")
+    msg = tg.send_text(chat_id, f"✅ <b>BOOK HUNTING</b> est connecté à ton bot ({stamp}). Tape /aide pour voir les commandes.")
+    chat = msg.get("chat", {})
+    log.info("Message de test accepté par Telegram : message_id=%s · chat type=%s · nom=%s %s · @%s · id se termine par …%s",
+             msg.get("message_id"), chat.get("type"), chat.get("first_name") or chat.get("title") or "",
+             chat.get("last_name") or "", chat.get("username") or "-", str(chat.get("id"))[-3:])
     return 0
 
 
