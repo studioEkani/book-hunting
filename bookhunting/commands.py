@@ -27,6 +27,7 @@ HELP = """<b>BOOK HUNTING · commandes</b>
 /achete id [prix] : marque une annonce comme achetée
 /ignorer id : ignore une annonce
 /maintenant : lancer une recherche immédiate
+/statut : état des derniers passages et des sources
 Les boutons sous chaque alerte sont pris en compte au prochain passage du bot (30 min max)."""
 
 CATEGORIES = {"livre": "Livre", "manga": "Manga", "bd": "BD", "comics": "Comics"}
@@ -183,5 +184,19 @@ def handle_command(conn, text: str, actions_url: str = "") -> str:
         link = f'<a href="{esc(actions_url)}">Run workflow</a>' if actions_url else "« Run workflow » sur GitHub"
         return ("🔎 Je chasse en ce moment même : tu recevras les nouveautés dans la foulée.\n"
                 f"Pour forcer un passage à tout moment : {link}.")
+
+    if cmd == "/statut":
+        runs = conn.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 5").fetchall()
+        if not runs:
+            return "Aucun passage enregistré."
+        lines = ["<b>Derniers passages (UTC)</b>"]
+        for r in runs:
+            lines.append(f"{r['started_at'][5:16].replace('T', ' ')} · {r['status']} · {r['items_seen']} annonces vues · "
+                         f"{r['new_listings']} nouvelles · {r['alerts_sent']} alertes")
+        if runs[0]["errors"]:
+            import json as _json
+            lines.append("<b>Erreurs du dernier passage :</b>")
+            lines += [f"• {esc(e[:180])}" for e in _json.loads(runs[0]["errors"])[:5]]
+        return "\n".join(lines)
 
     return "Commande inconnue. Tape /aide"
