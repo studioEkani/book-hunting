@@ -6,7 +6,7 @@ name: BOOK HUNTING · automatique
 # GitHub peut retarder un passage planifié de quelques minutes quand ses serveurs sont chargés.
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "3-58/5 * * * *"       # décalé de 3 min : GitHub sature à l'heure pile
   workflow_dispatch:
 
 permissions:
