@@ -61,10 +61,15 @@ def run(settings: Settings) -> int:
             if chat_id:
                 n = handle_updates(tg, conn, chat_id, actions_url())
                 log.info("%d commande(s) Telegram traitée(s)", n)
-            else:
-                errors.append("Chat Telegram inconnu : envoie /start au bot")
         except TelegramError as exc:
             errors.append(f"Telegram : {exc}")
+        if not chat_id:
+            # Sans destinataire, on ne chasse pas : sinon les annonces seraient
+            # enregistrées comme « déjà vues » sans que tu aies reçu d'alerte.
+            msg = "Chat Telegram inconnu : envoie /start au bot. Chasse reportée."
+            db.finish_run(conn, run_id, "error", errors=errors + [msg], **stats)
+            log.error(msg)
+            return 1
 
     first_run = db.get_setting(conn, "initialized") is None
     ebay = EbayClient(settings.ebay_client_id, settings.ebay_client_secret)

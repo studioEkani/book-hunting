@@ -55,7 +55,7 @@ jobs:
           esac
 
       - name: Sauvegarder la base sur la branche data
-        if: always()
+        if: always() && inputs.mode != 'dry-run'
         run: |
           [ -f data/bookhunting.db ] || exit 0
           # Un seul commit sur « data » (remplacé à chaque passage) : le repo reste léger.
