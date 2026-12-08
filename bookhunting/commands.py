@@ -18,6 +18,7 @@ log = logging.getLogger(__name__)
 HELP = """<b>BOOK HUNTING · commandes</b>
 /recherches : liste de tes recherches
 /wishlist : recherches wishlist uniquement
+<b>Ajouter plein de livres d'un coup :</b> colle simplement ta liste dans le bot, un livre par ligne (prix max optionnel : « Akira tome 1 80€ »)
 /ajouter nom | requête | budget | catégorie : ajoute une recherche wishlist
    ex : <code>/ajouter Akira Glénat EO | akira glenat 1990 | 80 | Manga</code>
 /supprimer id : supprime une recherche
@@ -79,6 +80,10 @@ def handle_updates(tg: Telegram, conn, chat_id: str, actions_url: str = "") -> i
                 if text.startswith("/"):
                     tg.send_text(chat_id, handle_command(conn, text, actions_url))
                     handled += 1
+                elif text:
+                    # Texte simple collé dans le bot = livres à ajouter (un par ligne)
+                    tg.send_text(chat_id, add_list(conn, text))
+                    handled += 1
         except TelegramError as exc:
             log.warning("Réponse Telegram impossible : %s", exc)
     return handled
@@ -119,10 +124,65 @@ def _search_line(s) -> str:
     return f"{icon} <b>{s['id']}</b> · {esc(s['name'])} · <i>{esc(s['query'])}</i> · {budget}{state}"
 
 
+MAX_WISHLIST = 200          # garde-fou : 1 appel eBay par recherche et par passage (quota 5 000/jour)
+PRICE_AT_END = re.compile(r"(?:\|\s*|\s+(?:max\s*)?)(\d+(?:[.,]\d+)?)\s*(?:€|eur|euros?)?\s*$", re.I)
+MANGA_HINT = re.compile(r"\b(manga|tome|vol\.?|volume|glenat|glénat|kana|pika|kurokawa|ki-oon|delcourt tonkam)\b", re.I)
+BD_HINT = re.compile(r"\b(bd|album|dupuis|casterman|dargaud|lombard|tintin|asterix|astérix|spirou)\b", re.I)
+
+
+def parse_line(line: str):
+    """« Akira tome 1 80€ » -> (« Akira tome 1 », 80.0). Le prix en fin de ligne est optionnel."""
+    line = line.strip().lstrip("-•*·").strip()
+    price = None
+    m = PRICE_AT_END.search(line)
+    # un nombre seul en fin de titre (« Tintin 12 ») n'est un prix que s'il y a € ou | ou max
+    if m and re.search(r"(\||€|eur|max)", line[m.start():], re.I):
+        price = float(m.group(1).replace(",", "."))
+        line = line[:m.start()].strip(" |-")
+    return line, price
+
+
+def add_list(conn, text: str) -> str:
+    """Ajoute d'un coup une liste de livres / auteurs / ISBN (un par ligne) à la wishlist."""
+    lines = [l for l in text.splitlines() if l.strip()]
+    added, already, isbns = [], 0, 0
+    count = conn.execute("SELECT COUNT(*) FROM searches WHERE mode='wishlist'").fetchone()[0]
+    for raw in lines:
+        title, price = parse_line(raw)
+        if len(title) < 3:
+            continue
+        if count >= MAX_WISHLIST:
+            return (f"⚠️ Limite de {MAX_WISHLIST} livres atteinte. "
+                    + (f"{len(added)} ajoutés avant la limite." if added else ""))
+        cat = "Manga" if MANGA_HINT.search(title) else ("BD" if BD_HINT.search(title) else "Livre")
+        if db.add_search(conn, title[:60], title, mode="wishlist", category=cat, max_price=price):
+            added.append(title)
+            count += 1
+        else:
+            already += 1
+        if pricegap.normalize_isbn(title):
+            pricegap.add_watch(conn, title)     # un ISBN est aussi comparé entre plateformes
+            isbns += 1
+    if not added and not already:
+        return "Rien à ajouter. Colle tes livres, un par ligne (prix max optionnel : « Akira tome 1 80€ »)."
+    out = [f"⭐ <b>{len(added)} livre(s) ajouté(s)</b> à ta wishlist"
+           + (f", {already} déjà présent(s)" if already else "")
+           + (f", dont {isbns} ISBN comparés entre plateformes" if isbns else "")]
+    out += [f"• {esc(t[:60])}" for t in added[:10]]
+    if len(added) > 10:
+        out.append(f"… et {len(added) - 10} autres")
+    out.append("Surveillance dès le prochain passage. /wishlist pour voir la liste.")
+    return "\n".join(out)
+
+
 def handle_command(conn, text: str, actions_url: str = "") -> str:
-    cmd, _, arg = text.partition(" ")
-    cmd = cmd.split("@")[0].lower()
-    arg = arg.strip()
+    parts = text.split(None, 1)
+    cmd = parts[0].split("@")[0].lower()
+    arg = parts[1].strip() if len(parts) > 1 else ""
+
+    if cmd in ("/liste", "/ajouterliste"):
+        return add_list(conn, arg) if arg else ("Colle tes livres sous /liste, un par ligne :\n"
+                                                "<code>/liste\nAkira tome 1 80€\nCéline Voyage au bout de la nuit EO\n9782505011002</code>")
 
     if cmd in ("/start", "/aide", "/help"):
         return HELP + "\n" + pricegap.HELP
