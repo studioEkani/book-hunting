@@ -361,29 +361,20 @@ def compare_links(watch) -> list[dict]:
 
 
 def format_gap_alert(watch, gap: Gap) -> str:
+    from .notify import card
     c = gap.cheapest
-    lines = [
-        f"<b>{PRIO.get(gap.priority, gap.priority)}</b>",
-        f"<b>{esc(watch['label'])}</b>" + (f" · ISBN {watch['isbn']}" if watch["isbn"] else ""),
-        f"Moins cher : <b>{c['total_eur']:.2f} €</b> port FR compris · {esc(platform_name(c['source']))}",
-        f"Annonce : {esc((c.get('title') or '')[:110])}",
-        f"État : {esc(c.get('condition') or 'non précisé')}",
-        f"Médiane des autres offres : {gap.reference:.2f} € ({gap.n_offers - 1} offres)",
-        f"<b>Écart : {gap.gap_eur:.2f} € ({gap.gap_pct:.0f} %)</b>",
-        f"<b>Marge nette estimée : {gap.net_margin:.2f} €</b> (hypothèse : {RESALE_FEE_RATE:.0%} de frais de revente)",
-    ]
-    if gap.new_price:
-        lines.append(f"Prix neuf éditeur : {gap.new_price:.2f} €")
-    lines += [f"Détecté : {datetime.now(timezone.utc).strftime('%d/%m/%Y %H:%M')} UTC", "",
-              "<b>Pourquoi :</b> " + esc(" · ".join(gap.reasons)),
-              "<b>À vérifier :</b> " + esc(" · ".join(gap.to_check))]
-    return "\n".join(lines)
+    return card(priority=gap.priority, title=watch["label"], isbn=watch["isbn"], condition=c.get("condition"),
+                buy_total=c["total_eur"], platform=platform_name(c["source"]), url=c.get("url") or "",
+                ref_price=gap.reference,
+                ref_label=f"médiane de {gap.n_offers - 1} autres offres (prix affichés, pas des ventes)",
+                margin=gap.net_margin, confidence="bonne (même ISBN)" if watch["isbn"] else "moyenne (recherche par titre)",
+                why=", ".join(gap.reasons[:2]), to_check=", ".join(gap.to_check[:2]))
 
 
 def gap_buttons(watch, gap: Gap):
     rows = []
     if gap.cheapest and gap.cheapest.get("url"):
-        rows.append([{"text": "🔗 Ouvrir l'offre la moins chère", "url": gap.cheapest["url"]}])
+        rows.append([{"text": f"🛒 Acheter sur {platform_name(gap.cheapest['source'])}"[:60], "url": gap.cheapest["url"]}])
     rows.append(compare_links(watch))
     rows.append([{"text": "⏸ Ne plus suivre", "callback_data": f"unwatch:{watch['id']}"}])
     return rows
@@ -491,8 +482,13 @@ def handle_command(conn, cmd: str, arg: str) -> str | None:
         rows = conn.execute("SELECT * FROM price_watches ORDER BY active DESC, id").fetchall()
         if not rows:
             return "Aucun ouvrage comparé. Ajoute-en un avec /suivre"
-        return "\n".join(f"{'📊' if r['active'] else '⏸'} <b>E{r['id']}</b> · {esc(r['label'])}"
-                         f" · seuil {r['min_gap_pct']:.0f} %" for r in rows)
+        act = [r for r in rows if r["active"]]
+        paused = len(rows) - len(act)
+        out = [f"<b>{len(act)} livres surveillés</b>" + (f" ({paused} déjà vérifiés, sans écart)" if paused else "")]
+        out += [f"E{r['id']} · {esc(r['label'][:50])}" for r in act[:15]]
+        if len(act) > 15:
+            out.append(f"… et {len(act) - 15} autres")
+        return "\n".join(out)
     if cmd == "/ecarts":
         rows = conn.execute(
             "SELECT g.*, w.label FROM price_gaps g JOIN price_watches w ON w.id=g.watch_id"
