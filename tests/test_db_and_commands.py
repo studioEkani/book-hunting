@@ -72,3 +72,9 @@ def test_add_list_bulk():
     assert akira["max_price"] == 80 and akira["category"] == "Manga" and akira["mode"] == "wishlist"
     assert "déjà présent" in add_list(conn, "Akira tome 1")
     assert "2 livre(s)" in handle_command(conn, "/liste\nLe Petit Prince EO\nMaus Art Spiegelman")
+
+
+def test_no_alert_without_value():
+    from bookhunting import intel
+    assert intel.alert_value({"offer": {}, "gap": None}) is None
+    assert intel.alert_value({"offer": {}, "value": 80.0}) == 80.0

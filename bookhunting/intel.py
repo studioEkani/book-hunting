@@ -598,13 +598,13 @@ def format_alert(a: dict) -> str:
     mk = a.get("market")
     if a.get("value"):
         ref_price = a["value"]
-        ref_label = f"médiane de {a['n_values']} prix affichés pour ce livre (pas des ventes conclues)"
+        ref_label = f"médiane de {a['n_values']} prix en ligne"
     elif mk:
         ref_price = mk["price_eur"]
-        ref_label = f"proposé {mk['price_eur']:.0f} € chez {mk['site'] or 'un libraire spécialisé'} (prix affiché)"
+        ref_label = f"chez {mk['site'] or 'un libraire spécialisé'}"
     elif gap and gap.reference:
         ref_price = gap.reference
-        ref_label = f"médiane de {gap.n_offers - 1} autres offres (prix affichés)"
+        ref_label = f"médiane de {gap.n_offers - 1} autres offres"
     if ref_price:
         margin = pricegap.net_margin(ref_price, buy)
     conf = {"ecart": "bonne (même ISBN, écart mesuré)",
@@ -635,6 +635,16 @@ def alert_buttons(a: dict):
     return [buy_button(a["offer"]["url"])]
 
 
+def alert_value(a: dict) -> float | None:
+    """Valeur de référence documentée de l'alerte, ou None."""
+    if a.get("value"):
+        return a["value"]
+    if a.get("market"):
+        return a["market"]["price_eur"]
+    gap = a.get("gap")
+    return gap.reference if gap and gap.reference else None
+
+
 def send_alerts(conn, found, tg, chat_id, stats):
     if tg and not chat_id:
         # Chat Telegram inconnu : on n'enregistre rien, l'alerte repartira au passage suivant.
@@ -643,6 +653,8 @@ def send_alerts(conn, found, tg, chat_id, stats):
     order = {"P1": 0, "P2": 1, "P3": 2}
     for a in sorted(found, key=lambda a: order.get(a["priority"], 9))[:MAX_ALERTS]:
         o = a["offer"]
+        if not alert_value(a):
+            continue        # pas de valeur documentée = pas d'alerte (règle d'Aline)
         key = f"{o['source']}:{o['offer_id']}:{a['kind']}"
         if conn.execute("SELECT 1 FROM intel_alerts WHERE key=?", (key,)).fetchone():
             continue

@@ -52,3 +52,8 @@ def test_wishlist_bonus_and_total_cost():
 def test_no_invented_market_value():
     a = assess(item("EO signée"), OPP)
     assert "Non documentée" in a.market_value
+
+
+def test_glenat_collection_name_is_not_first_edition():
+    a = assess(item("One Piece - Édition originale - Tome 24: Croire en ses rêves | Livre | état comme neuf", price=6.2), OPP)
+    assert a.priority is None

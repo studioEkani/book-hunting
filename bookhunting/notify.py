@@ -63,7 +63,11 @@ def card(*, priority: str, title: str, buy_total: float | None, platform: str, u
         head += f" · {esc(tag)}"
     lines = [head, f"<b>{esc(title[:90])}</b>" + (f" — {esc(author)}" if author else "")]
     price = f"{_eur0(buy_total)} sur {esc(platform)}"
-    lines.append(f"{price} · vaut ~{_eur0(ref_price)}" if ref_price else f"{price} · valeur inconnue")
+    if ref_price:
+        src = f" ({esc(ref_label)})" if ref_label else ""
+        lines.append(f"{price} · vaut ~{_eur0(ref_price)}{src}")
+    else:
+        lines.append(price)
     first_check = (to_check or "").split(",")[0].strip()
     if first_check:
         lines.append(f"⚠️ {esc(first_check)}")

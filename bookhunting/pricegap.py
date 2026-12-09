@@ -261,6 +261,7 @@ class Gap:
     priority: str | None = None
     reasons: list[str] = field(default_factory=list)
     to_check: list[str] = field(default_factory=list)
+    ref_sources: list[str] = field(default_factory=list)
 
 
 def compute_gap(offers: list[dict], min_gap_pct=40.0, min_gap_eur=10.0) -> Gap:
@@ -275,6 +276,7 @@ def compute_gap(offers: list[dict], min_gap_pct=40.0, min_gap_eur=10.0) -> Gap:
     cheapest, others = market[0], market[1:]
     ref = round(statistics.median(o["total_eur"] for o in others), 2)
     gap.cheapest, gap.reference = cheapest, ref
+    gap.ref_sources = [o["source"] for o in others]
     gap.gap_eur = round(ref - cheapest["total_eur"], 2)
     gap.gap_pct = round(100 * gap.gap_eur / ref, 1) if ref else 0.0
     sources = {o["source"].split(":")[0] if o["source"].startswith("manuel") else o["source"] for o in market}
@@ -360,13 +362,20 @@ def compare_links(watch) -> list[dict]:
     return links
 
 
+def ref_source(gap: Gap) -> str:
+    """D'où vient la valeur : on cite Chasse aux Livres quand ses prix sont dans la référence."""
+    if any("chasse-aux-livres" in s for s in gap.ref_sources):
+        return "Chasse aux Livres" if len(gap.ref_sources) == 1 else f"Chasse aux Livres + {len(gap.ref_sources) - 1} offres"
+    return f"médiane de {gap.n_offers - 1} offres"
+
+
 def format_gap_alert(watch, gap: Gap) -> str:
     from .notify import card
     c = gap.cheapest
     return card(priority=gap.priority, title=watch["label"], isbn=watch["isbn"], condition=c.get("condition"),
                 buy_total=c["total_eur"], platform=platform_name(c["source"]), url=c.get("url") or "",
                 ref_price=gap.reference,
-                ref_label=f"médiane de {gap.n_offers - 1} autres offres (prix affichés, pas des ventes)",
+                ref_label=ref_source(gap),
                 margin=gap.net_margin, confidence="bonne (même ISBN)" if watch["isbn"] else "moyenne (recherche par titre)",
                 why="", to_check="")
 

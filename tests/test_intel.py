@@ -119,13 +119,12 @@ def test_bourse_new_stock_matches_reference_and_alerts(capsys):
     assert stats["ref_hits"] == 1 and len(found) == 1 and found[0]["priority"] == "P3"
     intel.send_alerts(conn, found, None, None, stats)
     out = capsys.readouterr().out
-    assert "Kamui Den - Tome 2" in out and "7,50 €" in out and "Acheter" in out
-    assert "valeur inconnue" in out
+    assert out == ""            # titre recherché mais aucune valeur documentée : pas d'alerte
     # 2e passage : même offre, pas de nouvelle alerte
     found2 = []
     intel.scan_bourse(conn, FakeClient({"products.json?limit=250&page=1": json.dumps(payload)}), stats, found2)
     intel.send_alerts(conn, found2, None, None, stats)
-    assert stats["alerts"] == 1
+    assert stats["alerts"] == 0
 
 
 def test_measured_gap_gives_p1():
