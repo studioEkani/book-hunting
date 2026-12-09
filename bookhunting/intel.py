@@ -502,7 +502,7 @@ def market_alert(offer, market) -> dict | None:
         return None
     if market["price_eur"] < max(MARKET_MIN_EUR, MARKET_RATIO * price):
         return None
-    if pricegap.net_margin(market["price_eur"], price) < pricegap.MIN_NET_MARGIN:
+    if not pricegap.margin_ok(market["price_eur"], price):
         return None
     return {"kind": "marche_specialiste", "priority": "P3", "offer": offer, "ref": None, "market": market,
             "new_stock": True}
@@ -605,8 +605,10 @@ def format_alert(a: dict) -> str:
     elif gap and gap.reference:
         ref_price = gap.reference
         ref_label = f"médiane de {gap.n_offers - 1} autres offres"
+    mpct = None
     if ref_price:
         margin = pricegap.net_margin(ref_price, buy)
+        mpct = pricegap.margin_pct(ref_price, buy)
     conf = {"ecart": "bonne (même ISBN, écart mesuré)",
             "titre_ref": "moyenne (même titre et auteur, édition à confirmer)",
             "marche_specialiste": "moyenne-faible (rapprochement par titre, édition à confirmer)",
@@ -626,7 +628,7 @@ def format_alert(a: dict) -> str:
                 isbn=(ref["isbn"] if ref else o.get("isbn")), edition=edition, condition=o.get("condition"),
                 buy_total=buy, shipping_known=o.get("shipping") is not None,
                 platform=SOURCE_NAME.get(o["source"], o["source"]), url=o["url"],
-                ref_price=ref_price, ref_label=ref_label, margin=margin, confidence=conf,
+                ref_price=ref_price, ref_label=ref_label, margin=margin, margin_pct=mpct, confidence=conf,
                 why=", ".join(why), to_check="" if a["kind"] == "ecart" else "même édition ?")
 
 
@@ -653,8 +655,8 @@ def send_alerts(conn, found, tg, chat_id, stats):
     order = {"P1": 0, "P2": 1, "P3": 2}
     for a in sorted(found, key=lambda a: order.get(a["priority"], 9))[:MAX_ALERTS]:
         o = a["offer"]
-        if not alert_value(a):
-            continue        # pas de valeur documentée = pas d'alerte (règle d'Aline)
+        if not pricegap.margin_ok(alert_value(a), o.get("price")):
+            continue        # pas de valeur documentée, ou marge < 30 % / 10 € = pas d'alerte (règles d'Aline)
         key = f"{o['source']}:{o['offer_id']}:{a['kind']}"
         if conn.execute("SELECT 1 FROM intel_alerts WHERE key=?", (key,)).fetchone():
             continue

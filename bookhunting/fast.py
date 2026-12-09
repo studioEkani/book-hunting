@@ -68,7 +68,7 @@ def judge(conn, offer: dict, refs: RefTitles, market, signals=True) -> dict | No
     ref = refs.match(offer["title"], offer.get("author"))
     if ref:
         value, n = ref_value(conn, ref["isbn"])
-        if value and pricegap.net_margin(value, price) >= pricegap.MIN_NET_MARGIN and price <= 0.6 * value:
+        if value and pricegap.margin_ok(value, price) and price <= 0.6 * value:
             return {"kind": "titre_ref", "priority": "P2", "offer": offer, "ref": ref,
                     "value": value, "n_values": n, "new_stock": True}
     m = market.match(offer["title"], offer.get("author"), min_words=2) if market and market.refs else None

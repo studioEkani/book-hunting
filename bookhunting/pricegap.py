@@ -242,12 +242,27 @@ def add_manual_offer(conn, watch_id, price, source="manuel", url=None, condition
 # Critères d'Aline (8/12/2026) : achat total jamais au-dessus de 200 €, et au moins
 # 30 € de marge NETTE. Marge nette = valeur de référence - frais de revente - coût d'achat.
 BUDGET_MAX = 200.0
-MIN_NET_MARGIN = 30.0
+MIN_NET_MARGIN = 10.0        # plancher en € : évite les alertes à 3 € de gain
+MIN_MARGIN_PCT = 30.0        # règle d'Aline : marge nette ≥ 30 % du prix d'achat
 RESALE_FEE_RATE = 0.15          # hypothèse affichée dans l'alerte : commission + frais de la plateforme de revente
 
 
 def net_margin(reference: float, purchase_total: float) -> float:
     return round(reference * (1 - RESALE_FEE_RATE) - purchase_total, 2)
+
+
+def margin_pct(reference: float, purchase_total: float) -> float | None:
+    if not purchase_total:
+        return None
+    return round(100 * net_margin(reference, purchase_total) / purchase_total, 0)
+
+
+def margin_ok(reference: float | None, purchase_total: float | None) -> bool:
+    """Seuil d'alerte : marge nette ≥ 30 % du prix d'achat ET ≥ 10 €."""
+    if not reference or not purchase_total:
+        return False
+    return (net_margin(reference, purchase_total) >= MIN_NET_MARGIN
+            and margin_pct(reference, purchase_total) >= MIN_MARGIN_PCT)
 
 @dataclass
 class Gap:
@@ -292,6 +307,9 @@ def compute_gap(offers: list[dict], min_gap_pct=40.0, min_gap_eur=10.0) -> Gap:
     gap.net_margin = net_margin(ref, cheapest["total_eur"])
     if cheapest["total_eur"] > BUDGET_MAX:
         gap.reasons.append(f"Au-dessus de ton budget de {BUDGET_MAX:.0f} € : pas d'alerte")
+        return gap
+    if not margin_ok(ref, cheapest["total_eur"]):
+        gap.reasons.append(f"Marge sous {MIN_MARGIN_PCT:.0f} % ou {MIN_NET_MARGIN:.0f} € : pas d'alerte")
         return gap
     if gap.gap_pct >= 60 and gap.net_margin >= max(50.0, MIN_NET_MARGIN):
         gap.priority = "P1"
@@ -375,7 +393,7 @@ def format_gap_alert(watch, gap: Gap) -> str:
     return card(priority=gap.priority, title=watch["label"], isbn=watch["isbn"], condition=c.get("condition"),
                 buy_total=c["total_eur"], platform=platform_name(c["source"]), url=c.get("url") or "",
                 ref_price=gap.reference,
-                ref_label=ref_source(gap),
+                ref_label=ref_source(gap), margin_pct=margin_pct(gap.reference, c["total_eur"]),
                 margin=gap.net_margin, confidence="bonne (même ISBN)" if watch["isbn"] else "moyenne (recherche par titre)",
                 why="", to_check="")
 
