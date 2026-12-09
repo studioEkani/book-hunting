@@ -255,9 +255,14 @@ def test_budget_and_net_margin_rules():
     # livre à 30 € qui en vaut 150 : marge nette 97.50 € -> P1
     g = pricegap.compute_gap([off(1, 30), off(2, 140), off(3, 150), off(4, 160)])
     assert g.net_margin == 97.5 and g.priority == "P1"
-    # marge nette < 30 € -> pas d'alerte
+    # marge 28 € sur 10 € d'achat = +282 % -> alerte (règle des 30 %)
     g = pricegap.compute_gap([off(1, 10), off(2, 40), off(3, 45), off(4, 50)])
+    assert g.priority is not None
+    # plancher 10 € : 5 € d'achat pour ~12 € de valeur -> 5,20 € de marge -> pas d'alerte
+    g = pricegap.compute_gap([off(1, 5), off(2, 11), off(3, 12), off(4, 13)])
     assert g.priority is None
+    # marge < 30 % : 60 € d'achat pour 90 € -> 16,50 € = 27 % -> pas d'alerte
+    assert not pricegap.margin_ok(90, 60) and pricegap.margin_ok(100, 60)
     # au-dessus de 200 € d'achat -> jamais d'alerte, même avec une grosse marge
     g = pricegap.compute_gap([off(1, 250), off(2, 900), off(3, 1000), off(4, 1100)])
     assert g.priority is None and "budget" in " ".join(g.reasons)

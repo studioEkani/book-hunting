@@ -55,10 +55,12 @@ def card(*, priority: str, title: str, buy_total: float | None, platform: str, u
          author: str | None = None, isbn: str | None = None, edition: str | None = None,
          condition: str | None = None, shipping_known: bool = True,
          ref_price: float | None = None, ref_label: str = "", margin: float | None = None,
-         confidence: str = "", why: str = "", to_check: str = "", tag: str = "") -> str:
+         confidence: str = "", why: str = "", to_check: str = "", tag: str = "",
+         margin_pct: float | None = None) -> str:
     """Carte minimale, lisible d'un coup d'œil : marge, livre, prix vs valeur, 1 point à vérifier, 🛒."""
     dot = {"P1": "🔴", "P2": "🟠", "P3": "🟡"}.get(priority, "⚪")
-    head = f"{dot} <b>Marge ≈ {_eur0(margin)}</b>" if margin and margin > 0 else f"{dot} <b>À regarder</b>"
+    pct = f" (+{margin_pct:.0f} %)" if margin_pct else ""
+    head = f"{dot} <b>Marge ≈ {_eur0(margin)}{pct}</b>" if margin and margin > 0 else f"{dot} <b>À regarder</b>"
     if tag:
         head += f" · {esc(tag)}"
     lines = [head, f"<b>{esc(title[:90])}</b>" + (f" — {esc(author)}" if author else "")]
