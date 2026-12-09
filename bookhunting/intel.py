@@ -639,12 +639,16 @@ def alert_buttons(a: dict):
 
 def alert_value(a: dict) -> float | None:
     """Valeur de référence documentée de l'alerte, ou None."""
-    if a.get("value"):
+    """Seules sources acceptées : des prix du MÊME ISBN (même édition), au moins 3 comparables.
+    Un rapprochement par le titre (marché spécialiste, référence de la base) mélange les éditions
+    (ex. poche Points à 2 € vs EO à 1 000 €) : jamais utilisé comme valeur."""
+    o, ref, gap = a.get("offer") or {}, a.get("ref"), a.get("gap")
+    if a.get("kind") == "ecart" and gap and gap.reference and o.get("isbn"):
+        return gap.reference if gap.n_offers - 1 >= pricegap.MIN_COMPARABLES else None
+    if a.get("value") and o.get("isbn") and ref and ref["isbn"] == o["isbn"] \
+            and a.get("n_values", 0) >= pricegap.MIN_COMPARABLES:
         return a["value"]
-    if a.get("market"):
-        return a["market"]["price_eur"]
-    gap = a.get("gap")
-    return gap.reference if gap and gap.reference else None
+    return None
 
 
 def send_alerts(conn, found, tg, chat_id, stats):

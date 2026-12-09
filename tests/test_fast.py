@@ -97,9 +97,8 @@ def test_leboncoin_mail_to_alert(capsys):
     box = FakeBox([mail(LBC_HTML, "leboncoin <noreply@leboncoin.fr>")])
     stats = fast.run(conn, mailbox=box)
     out = capsys.readouterr().out
-    assert stats["alerts"] == 1 and box.read == [0]
-    assert "Voyage au bout de la nuit" in out and "15 € sur" in out and "vaut ~450 €" in out
-    assert "Leboncoin" in out
+    # Valeur trouvée seulement par le titre (pas le même ISBN) : pas d'alerte (règle d'Aline)
+    assert stats["alerts"] == 0 and box.read == [0] and out == ""
     assert conn.execute("SELECT parsed FROM mail_samples").fetchone()[0] == 2
     # même e-mail relu : pas de deuxième alerte
     assert fast.run(conn, mailbox=FakeBox([mail(LBC_HTML, "noreply@leboncoin.fr")]))["alerts"] == 0
@@ -142,8 +141,8 @@ def test_momox_title_match_with_cal_prices(capsys):
     stats = fast.run(conn, ebay=ebay)
     out = capsys.readouterr().out
     assert ebay.calls[0]["sellers"] == momox.SELLERS
-    assert stats["alerts"] == 1 and "🟠" in out and "même édition ?" in out and "6,90 €" in out
-    assert "~87,50 €" in out
+    # rapprochement par le titre uniquement (Momox sans ISBN) : pas d'alerte (règle d'Aline)
+    assert stats["alerts"] == 0 and out == ""
     # passage suivant : curseur avancé, rien de neuf
     assert fast.run(conn, ebay=FakeEbay([item]))["alerts"] == 0
 

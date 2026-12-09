@@ -35,6 +35,7 @@ log = logging.getLogger(__name__)
 # 3 pays par défaut pour tenir le quota eBay (5 000 appels/jour) avec des centaines de références
 DEFAULT_MARKETPLACES = ["EBAY_FR", "EBAY_BE", "EBAY_DE"]
 MIN_OFFERS = 3                  # en dessous, pas de comparaison fiable
+MIN_COMPARABLES = 3             # prix d'AUTRES exemplaires du même livre exigés avant une alerte
 CHECK_INTERVAL_H = 3            # un ouvrage est recontrôlé toutes les 3 h
 MAX_WATCHES_PER_RUN = 15        # 15 x 3 pays = 45 appels eBay max par passage
 MANUAL_OFFER_DAYS = 30          # un prix saisi à la main compte pendant 30 jours
@@ -290,6 +291,14 @@ def compute_gap(offers: list[dict], min_gap_pct=40.0, min_gap_eur=10.0) -> Gap:
         return gap
     cheapest, others = market[0], market[1:]
     ref = round(statistics.median(o["total_eur"] for o in others), 2)
+    if len(others) < MIN_COMPARABLES:
+        gap.reasons.append(f"Seulement {len(others)} prix comparable(s) pour ce livre : il en faut {MIN_COMPARABLES}")
+        return gap
+    if min(o["total_eur"] for o in others) < ref / 3:
+        # Comparables trop dispersés (ex. un poche à 3 € et une EO à 1 000 € sous le même titre) :
+        # la médiane ne veut rien dire, on n'alerte pas.
+        gap.reasons.append("Prix comparables trop dispersés : éditions probablement différentes")
+        return gap
     gap.cheapest, gap.reference = cheapest, ref
     gap.ref_sources = [o["source"] for o in others]
     gap.gap_eur = round(ref - cheapest["total_eur"], 2)
@@ -433,6 +442,8 @@ def run(conn, ebay, tg=None, chat_id=None, marketplaces=None, force=False, gbook
             stats["gaps_found"] += 1
         if not alert or stats["gap_alerts"] >= max_alerts:
             continue
+        if not w["isbn"]:
+            continue    # recherche par titre : éditions mélangées, pas de valeur fiable -> pas d'alerte
         text = f"📊 #E{w['id']} · " + format_gap_alert(w, gap)
         if tg and chat_id:
             try:

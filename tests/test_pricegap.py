@@ -35,7 +35,7 @@ def test_small_gap_no_alert():
 def test_alert_dedup():
     conn = db.connect(":memory:")
     wid, _ = pricegap.add_watch(conn, "9782070360024")
-    offers = [offer("x", 1, 8), offer("y", 2, 100), offer("z", 3, 120)]
+    offers = [offer("x", 1, 8), offer("y", 2, 100), offer("z", 3, 120), offer("w", 4, 110)]
     pricegap.save_offers(conn, wid, offers, deactivate_missing=False)
     g = pricegap.compute_gap(pricegap.active_offers(conn, wid))
     assert pricegap.should_alert(conn, wid, g)
@@ -92,3 +92,11 @@ def test_gap_commands():
     assert "45.00 €" in handle_command(conn, "/ecart 1")
     assert "n'est plus comparé" in handle_command(conn, "/nesuivre 1")
     assert "plus comparé" in handle_callback(conn, "unwatch:1")
+
+
+def test_isbn_only_and_dispersion_rules():
+    # 2 comparables seulement : pas d'alerte
+    assert pricegap.compute_gap([offer("a", 1, 2.4), offer("b", 2, 1000), offer("c", 3, 1050)]).priority is None
+    # même titre, éditions mélangées (poches à 2-10 € et une EO à 1 000 €) : dispersé -> pas d'alerte
+    g = pricegap.compute_gap([offer("a", 1, 2.4), offer("b", 2, 3), offer("c", 3, 1000), offer("d", 4, 1027)])
+    assert g.priority is None and any("dispersés" in r for r in g.reasons)

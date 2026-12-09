@@ -55,7 +55,7 @@ def ref_value(conn, isbn: str) -> tuple[float | None, int]:
         return None, 0
     prices = [o["total_eur"] for o in pricegap.active_offers(conn, row["id"])
               if o.get("kind") in ("affiche", "manuel") and o.get("total_eur")]
-    if len(prices) < 2:
+    if len(prices) < pricegap.MIN_COMPARABLES:
         return None, len(prices)
     return round(statistics.median(prices), 2), len(prices)
 

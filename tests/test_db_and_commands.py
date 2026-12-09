@@ -77,4 +77,10 @@ def test_add_list_bulk():
 def test_no_alert_without_value():
     from bookhunting import intel
     assert intel.alert_value({"offer": {}, "gap": None}) is None
-    assert intel.alert_value({"offer": {}, "value": 80.0}) == 80.0
+    ref = {"isbn": "9782505011002"}
+    # même ISBN, 3 prix : accepté
+    assert intel.alert_value({"offer": {"isbn": "9782505011002"}, "ref": ref, "value": 80.0, "n_values": 3}) == 80.0
+    # rapprochement par titre (annonce sans ISBN) : refusé
+    assert intel.alert_value({"offer": {}, "ref": ref, "value": 80.0, "n_values": 3}) is None
+    # marché spécialiste trouvé par le titre : refusé
+    assert intel.alert_value({"kind": "marche_specialiste", "offer": {}, "market": {"price_eur": 1027}}) is None
