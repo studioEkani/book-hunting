@@ -61,6 +61,8 @@ SIGNALS: list[tuple[str, int, re.Pattern, str]] = [
 NEGATIVE: list[tuple[str, int, re.Pattern]] = [
     ("Fac-similé / reproduction", -45, re.compile(r"fac[- ]?simile|facsimile|reproduction|\breprint\b|\bcopie\b")),
     ("Réédition / réimpression", -25, re.compile(r"\breedition\b|\breimpression\b|\bnouvelle edition\b|\breissue\b")),
+    ("« Édition originale » = nom de collection manga (Glénat), pas une EO", -30,
+     re.compile(r"edition originale\s*[-:|]\s*(tome|t\.?\s?\d)|\b(one piece|naruto|dragon ball|bleach|fairy tail|hunter x hunter)\b.{0,15}edition originale")),
     ("Format numérique", -60, re.compile(r"\bebook\b|\bpdf\b|\bepub\b|\bkindle\b|\bnumerique\b")),
     ("Produit dérivé, pas un livre", -30, re.compile(r"\bposter\b|\bfigurine\b|\bmug\b|\bt-?shirt\b|\bcarte postale\b|\bsticker\b")),
 ]

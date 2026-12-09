@@ -226,17 +226,19 @@ def run(settings: Settings) -> int:
         log.info("%d alertes candidates, envoi limité aux %d meilleures", len(queue), limit)
         queue = queue[:limit]
 
+    # Règle d'Aline : pas d'alerte sans valeur documentée ni marge. Une annonce repérée par
+    # mots-clés part donc d'abord en comparaison de prix (pricegap) ; l'alerte ne sera envoyée
+    # que si un vrai écart est mesuré, avec la valeur et la marge.
     for score, lid, item, search, a, kind, old_price in queue:
-        text = f"#{lid} · " + format_alert(item, search, a, kind, old_price)
-        if tg and chat_id:
-            try:
-                msg = tg.send_alert(chat_id, text, item.get("image_url"), alert_buttons(lid, item["url"]))
-                db.record_alert(conn, lid, kind, a.priority, msg.get("message_id"))
-                stats["alerts_sent"] += 1
-            except TelegramError as exc:
-                errors.append(f"Alerte #{lid} : {exc}")
-        else:
-            print("-" * 60 + "\n" + text)
+        if settings.dry_run:
+            print("-" * 60 + "\n" + f"#{lid} à comparer : " + item["title"])
+            continue
+        try:
+            pricegap.add_watch(conn, item["title"], origin="chasse-mots-cles", listing_id=lid,
+                               label=item["title"][:120])
+            stats["to_compare"] = stats.get("to_compare", 0) + 1
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"Comparaison #{lid} : {exc}")
 
     # ---- Écarts de prix entre plateformes ----
     # Les annonces P1/P2 qui citent un ISBN sont comparées automatiquement.
