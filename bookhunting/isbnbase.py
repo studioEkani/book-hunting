@@ -17,6 +17,7 @@ import hashlib
 import logging
 import re
 import time
+import unicodedata
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -60,6 +61,12 @@ ROLE_OK = re.compile(r"auteur|scénariste|dessinateur|illustrat|photographe|colo
                      r"responsable|graveur|compilateur|directeur de publication|éditeur scientifique", re.I)
 
 
+ROLE_WORD = re.compile(r"(?i)(auteur|fonction|collabor|commissaire|interview|dialogu|chant|traduc|illustr|préfac|"
+                       r"postfac|photograph|dessin|scénar|color|direct|éditeur|compil|rédact|organis|adapt|"
+                       r"narrat|music|compos|artiste|peintre|graveur|respons)")
+NOT_AUTHOR = re.compile(r"(?i)^(traduc|préfac|postfac)")
+
+
 def bnf_person(creator: str) -> tuple[str, str]:
     """« Bolaño, Roberto (1953-2003). Auteur du texte » → (« Roberto Bolaño », « Auteur du texte »)."""
     s = creator.strip()
@@ -69,7 +76,7 @@ def bnf_person(creator: str) -> tuple[str, str]:
         s = s[:s.rfind("(")].strip()
     elif ". " in s:
         head, tail = s.rsplit(". ", 1)
-        if ROLE_OK.search(tail) or tail.lower().startswith(("auteur", "traducteur", "préfacier")):
+        if "," in head or ROLE_WORD.match(tail):
             s, role = head, tail.strip(" .")
     s = s.strip(" ,")
     if "," in s:
@@ -103,8 +110,8 @@ def parse_bnf(xml_bytes: bytes) -> list[dict]:
         title = _clean(title_full.split(" / ")[0])
         authors = []
         for c in f.get("creator", []):
-            name, _role = bnf_person(c)
-            if name and name not in authors:
+            name, role = bnf_person(c)
+            if name and name not in authors and not NOT_AUTHOR.match(role):
                 authors.append(name)
         pub = (f.get("publisher") or [None])[0]
         if pub:
@@ -203,19 +210,50 @@ def openlib_lookup(http, isbns: list[str]) -> dict[str, dict]:
 FIELDS = {"Titre": "title", "Auteur": "authors", "Éditeur": "publisher", "Année de parution": "year"}
 
 
+FILLER = {"ed", "eds", "editions", "edition", "editeur", "editeurs", "les", "la", "le", "l", "du", "de", "des", "d",
+          "et", "and", "the", "publishing", "verlag", "press"}
+
+
+def tokens(s) -> set[str]:
+    s = unicodedata.normalize("NFKD", str(s or "")).encode("ascii", "ignore").decode().lower()
+    return {w for w in re.findall(r"[a-z0-9]+", s) if len(w) >= 2 and w not in FILLER}
+
+
+def compatible(a, b) -> bool:
+    """Deux valeurs désignent-elles la même chose ? (« Albin Michel » / « A. Michel »)"""
+    ta, tb = tokens(a), tokens(b)
+    return bool(ta and tb and (ta & tb))
+
+
 def merge(row: dict, notices: list[dict]) -> tuple[dict, dict]:
-    """Champ par champ : BnF, sinon Google Books, sinon Open Library, sinon valeur d'origine.
+    """Champ par champ, dans l'ordre BnF, Google Books, Open Library, valeur d'origine.
+    - BnF et Google Books font foi. Exception : un éditeur d'origine compatible et au moins aussi
+      complet (« Albin Michel » plutôt que « A. Michel ») est gardé, confirmé par la notice.
+    - Open Library (données participatives) complète une cellule vide ou confirme une valeur
+      compatible, mais ne remplace jamais une valeur d'origine différente.
     Renvoie (ligne, provenance par colonne)."""
     out, prov = dict(row), {}
     for col, key in FIELDS.items():
+        orig = row.get(col)
+        has_orig = orig not in (None, "")
         for n in notices:
             val = n.get(key)
             if key == "authors":
                 val = ", ".join(val) if val else None
-            if val:
-                out[col] = val
+            if not val:
+                continue
+            if n["source"] == "Open Library" and has_orig:
+                if compatible(orig, val) or (key == "year" and str(orig) == str(val)):
+                    prov[col] = n["source"]           # confirmé, valeur d'origine gardée
+                    break
+                continue
+            if key == "publisher" and has_orig and compatible(orig, val) and \
+                    len(tokens(orig)) >= len(tokens(val)) and len(str(orig)) >= len(str(val)):
                 prov[col] = n["source"]
                 break
+            out[col] = val
+            prov[col] = n["source"]
+            break
         else:
             prov[col] = "origine" if row.get(col) not in (None, "") else "introuvable"
     return out, prov

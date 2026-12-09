@@ -111,3 +111,23 @@ def test_import_base_into_bot(tmp_path):
     assert isbnbase.import_base(conn, csv_path)["refs_new"] == 0      # même fichier : rien à refaire
     # jamais de rapprochement par titre pour cette base (règle « même ISBN uniquement »)
     assert fast.RefTitles(conn).match("2666 Roberto Bolaño poche", "Bolaño") is None
+
+
+def test_bnf_person_without_dates():
+    assert isbnbase.bnf_person("Rükl, Antonín. Fonction indéterminée") == ("Antonín Rükl", "Fonction indéterminée")
+    assert isbnbase.bnf_person("Musée du Louvre. Auteur du texte")[0] == "Musée du Louvre"
+
+
+def test_open_library_never_overwrites_a_different_value():
+    ol = {"title": "X", "authors": ["Goodey"], "publisher": "Edisud", "year": 1999, "source": "Open Library"}
+    out, prov = isbnbase.merge({"Titre": "X", "Auteur": "Diana Gibbs", "Éditeur": None,
+                                "Année de parution": None}, [ol])
+    assert out["Auteur"] == "Diana Gibbs" and prov["Auteur"] == "origine"
+    assert out["Éditeur"] == "Edisud" and prov["Éditeur"] == "Open Library"
+
+
+def test_publisher_original_kept_when_bnf_abbreviates():
+    bnf = {"title": "X", "authors": [], "publisher": "A. Michel", "year": 1990, "source": "BnF"}
+    out, prov = isbnbase.merge({"Titre": "X", "Auteur": None, "Éditeur": "Albin Michel",
+                                "Année de parution": None}, [bnf])
+    assert out["Éditeur"] == "Albin Michel" and prov["Éditeur"] == "BnF"
