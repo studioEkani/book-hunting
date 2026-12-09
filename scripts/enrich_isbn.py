@@ -95,13 +95,22 @@ def main(src: str, outdir: str) -> int:
 
     gb: dict[str, dict] = {}
     key = os.getenv("GOOGLE_BOOKS_API_KEY", "").strip() or None
-    for i in [i for i in isbns if incomplete(i)]:
+    fails = 0
+    gb_todo = [i for i in isbns if incomplete(i)]
+    for k, i in enumerate(gb_todo):
+        if fails >= 5:              # quota épuisé : on n'insiste pas, Open Library prend le relais
+            errors[f"Google Books : arrêt après 5 refus consécutifs ({len(gb_todo) - k} ISBN non interrogés)"] += 1
+            break
         try:
             n = isbnbase.gbooks_lookup(http, i, key)
+            fails = 0
             if n:
                 gb[i] = n
         except Exception as exc:  # noqa: BLE001
+            fails += 1
             errors[f"Google Books : {type(exc).__name__} {str(exc)[:80]}"] += 1
+        if k % 100 == 0:
+            print(f"Google Books {k}/{len(gb_todo)} : {len(gb)} notices", flush=True)
     print(f"Google Books : {len(gb)} notices", flush=True)
 
     ol: dict[str, dict] = {}

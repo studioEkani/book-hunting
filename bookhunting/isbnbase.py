@@ -165,10 +165,10 @@ def gbooks_lookup(http, isbn: str, key: str | None = None) -> dict | None:
     params = {"q": f"isbn:{isbn}", "maxResults": "5"}
     if key:
         params["key"] = key
-    for attempt in range(4):
+    for attempt in range(2):
         r = http.get(GBOOKS, params=params, timeout=30)
         if r.status_code == 429:
-            time.sleep(5 * (attempt + 1))
+            time.sleep(3)
             continue
         r.raise_for_status()
         return parse_gbooks(r.json(), isbn)
