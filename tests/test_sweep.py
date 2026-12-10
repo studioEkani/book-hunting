@@ -60,3 +60,19 @@ def test_apply_alerts_only_real_opportunity(tmp_path):
 
 def test_title_words():
     assert sweep.title_words("Les Fleurs du mal : poèmes") == {"fleurs", "mal"}
+
+
+def test_due_watches_skips_title_searches():
+    conn = db.connect(":memory:")
+    pricegap.add_watch(conn, "akira glenat tome 1")
+    wid, _ = pricegap.add_watch(conn, ISBN)
+    assert [w["id"] for w in pricegap.due_watches(conn)] == [wid]
+
+
+def test_check_on_one_country_keeps_other_countries_offers():
+    conn = db.connect(":memory:")
+    wid, _ = pricegap.add_watch(conn, ISBN)
+    o = {"total_eur": 10, "kind": "affiche", "title": "t", "url": "u"}
+    pricegap.save_offers(conn, wid, [{**o, "source": "ebay:EBAY_IT", "offer_id": "it1"}])
+    pricegap.save_offers(conn, wid, [{**o, "source": "ebay:EBAY_FR", "offer_id": "fr1"}], queried=("ebay:EBAY_FR",))
+    assert {x["offer_id"] for x in pricegap.active_offers(conn, wid)} == {"it1", "fr1"}

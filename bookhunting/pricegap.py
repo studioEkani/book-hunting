@@ -32,12 +32,13 @@ from .telegram import TelegramError, esc
 log = logging.getLogger(__name__)
 
 
-# 3 pays par défaut pour tenir le quota eBay (5 000 appels/jour) avec des centaines de références
-DEFAULT_MARKETPLACES = ["EBAY_FR", "EBAY_BE", "EBAY_DE"]
+# 2 pays par contrôle pour tenir le quota eBay (5 000 appels/jour) avec ~1 500 ISBN à revoir chaque jour.
+# Le balayage complet (bookhunting.sweep) interroge 5 pays.
+DEFAULT_MARKETPLACES = ["EBAY_FR", "EBAY_DE"]
 MIN_OFFERS = 3                  # en dessous, pas de comparaison fiable
 MIN_COMPARABLES = 3             # prix d'AUTRES exemplaires du même livre exigés avant une alerte
-CHECK_INTERVAL_H = 3            # un ouvrage est recontrôlé toutes les 3 h
-MAX_WATCHES_PER_RUN = 15        # 15 x 3 pays = 45 appels eBay max par passage
+CHECK_INTERVAL_H = 20           # chaque ISBN est recontrôlé une fois par jour
+MAX_WATCHES_PER_RUN = 11        # 11 ISBN x 2 pays = 22 appels par passage ; 144 passages/jour = toute la base
 MANUAL_OFFER_DAYS = 30          # un prix saisi à la main compte pendant 30 jours
 ECB_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
 GBOOKS_URL = "https://www.googleapis.com/books/v1/volumes"
@@ -126,9 +127,14 @@ def add_watch(conn, text: str, min_gap_pct: float | None = None, origin="telegra
 
 
 def due_watches(conn, force=False, limit=MAX_WATCHES_PER_RUN):
+    """Ouvrages à recontrôler, les plus anciens d'abord. Seulement ceux qui ont un ISBN : une
+    recherche par titre mélange les éditions et ne peut jamais donner d'alerte (règle d'Aline),
+    elle gaspillerait le quota eBay."""
     ensure_schema(conn)
     limit_ts = (datetime.now(timezone.utc) - timedelta(hours=CHECK_INTERVAL_H)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    where = "active=1" if force else "active=1 AND (last_checked IS NULL OR last_checked < ?)"
+    where = "active=1 AND isbn IS NOT NULL"
+    if not force:
+        where += " AND (last_checked IS NULL OR last_checked < ?)"
     params = () if force else (limit_ts,)
     return conn.execute(f"SELECT * FROM price_watches WHERE {where} ORDER BY last_checked IS NOT NULL,"
                         f" last_checked LIMIT ?", (*params, limit)).fetchall()
@@ -424,11 +430,11 @@ def gap_buttons(watch, gap: Gap):
 
 # ---------- passage complet ----------
 def run(conn, ebay, tg=None, chat_id=None, marketplaces=None, force=False, gbooks_key="",
-        http=None, max_alerts=10) -> dict:
+        http=None, max_alerts=10, limit=MAX_WATCHES_PER_RUN) -> dict:
     """Contrôle les ouvrages suivis « dus », enregistre les offres et les écarts, alerte."""
     ensure_schema(conn)
     stats = {"watches_checked": 0, "offers_seen": 0, "gaps_found": 0, "gap_alerts": 0, "errors": []}
-    watches = due_watches(conn, force)
+    watches = due_watches(conn, force, limit)
     if not watches:
         return stats
     rates = eur_rates(conn, http)
@@ -438,7 +444,8 @@ def run(conn, ebay, tg=None, chat_id=None, marketplaces=None, force=False, gbook
         new = googlebooks_new_price(w["isbn"], gbooks_key, http)
         if new:
             offers.append(new)
-        save_offers(conn, w["id"], offers)
+        # seules les offres des pays interrogés à ce passage peuvent être marquées « disparues »
+        save_offers(conn, w["id"], offers, queried=tuple(f"ebay:{m}" for m in marketplaces) + ("googlebooks",))
         conn.execute("UPDATE price_watches SET last_checked=? WHERE id=?", (db.now(), w["id"]))
         conn.commit()
         stats["watches_checked"] += 1
