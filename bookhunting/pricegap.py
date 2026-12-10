@@ -360,8 +360,17 @@ def record_gap(conn, watch_id, gap: Gap) -> int:
 
 
 def active_offers(conn, watch_id) -> list[dict]:
-    return [dict(r) for r in conn.execute(
-        "SELECT * FROM price_offers WHERE watch_id=? AND active=1", (watch_id,)).fetchall()]
+    """Offres actives. Un même objet eBay vu sur plusieurs pays (eBay FR, BE, DE...) n'est
+    compté qu'une fois : sinon il gonflerait artificiellement le nombre de comparables."""
+    out, seen = [], set()
+    for r in conn.execute("SELECT * FROM price_offers WHERE watch_id=? AND active=1 ORDER BY last_seen DESC",
+                          (watch_id,)).fetchall():
+        key = ("ebay", r["offer_id"]) if r["source"].startswith("ebay:") else (r["source"], r["offer_id"])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(dict(r))
+    return out
 
 
 # ---------- Telegram ----------
@@ -373,7 +382,8 @@ def platform_name(source: str) -> str:
         return "eBay " + source.split("_", 1)[-1]
     if source.startswith("manuel:"):
         return source.split(":", 1)[1] + " (saisi par toi)"
-    return {"googlebooks": "Google Books"}.get(source, source)
+    return {"googlebooks": "Google Books", "ammareal": "Ammareal", "bouquinerie-du-sart": "Bouquinerie du Sart",
+            "bourse-aux-livres": "La Bourse aux Livres"}.get(source, source)
 
 
 def compare_links(watch) -> list[dict]:
