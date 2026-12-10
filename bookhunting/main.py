@@ -12,7 +12,7 @@ import logging
 import os
 import sys
 
-from . import calpaste, db, fast, intel, pricegap
+from . import calpaste, db, fast, intel, isbnbase, pricegap
 from .commands import discover_chat_id, handle_updates
 from .config import Settings, load_yaml_searches
 from .notify import alert_buttons, format_alert
@@ -124,6 +124,12 @@ def run_auto(settings: Settings) -> int:
             log.info("Chasse aux Livres (copier-coller) : %d référence(s) importée(s)", added)
     except Exception:  # noqa: BLE001
         log.exception("Import des listes Chasse aux Livres en erreur")
+    try:                                 # base ISBN d'Aline (config/isbn_base.csv), une fois par version
+        res = isbnbase.import_base(conn)
+        if res["refs_new"] or res["refs_updated"]:
+            log.info("Base ISBN : %s", res)
+    except Exception:  # noqa: BLE001
+        log.exception("Import de la base ISBN en erreur")
     steps = []
     if _minutes_since(conn, "last_hunt") >= HUNT_EVERY_MIN:
         db.set_setting(conn, "last_hunt", db.now())

@@ -33,7 +33,9 @@ class RefTitles:
     """Rapproche un titre d'annonce des références de la base (titre + auteur)."""
     def __init__(self, conn):
         self.refs = [(intel._title_words(r["title"]), intel.keywords(r["author"] or ""), r)
-                     for r in conn.execute("SELECT * FROM book_refs WHERE title IS NOT NULL").fetchall()]
+                     # la base ISBN d'Aline ne se rapproche QUE par ISBN exact (jamais par titre)
+                     for r in conn.execute("SELECT * FROM book_refs WHERE title IS NOT NULL"
+                                           " AND signal != 'base_aline'").fetchall()]
 
     def match(self, title: str, author: str | None = None):
         words = set(intel._title_words(title)) | intel.keywords(author or "")
