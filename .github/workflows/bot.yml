@@ -2,7 +2,7 @@ name: BOOK HUNTING · automatique
 
 # Un seul workflow toutes les 5 min (le dépôt est public : minutes Actions gratuites et illimitées).
 # À chaque passage : Momox (API eBay) + boîte d'alertes e-mail (Leboncoin, Chasse aux Livres)
-# + tes commandes Telegram. Toutes les heures : chasse eBay. Toutes les 2 h : intelligence.
+# + tes commandes Telegram + un lot d’ISBN de ta base. Toutes les 4 h : chasse eBay par mots-clés. Toutes les 2 h : intelligence.
 # GitHub peut retarder un passage planifié de quelques minutes quand ses serveurs sont chargés.
 on:
   schedule:

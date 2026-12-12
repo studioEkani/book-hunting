@@ -101,7 +101,9 @@ def run_fast(settings: Settings) -> int:
     return 0
 
 
-HUNT_EVERY_MIN = 55              # chasse eBay par mots-clés : ~1 fois par heure
+HUNT_EVERY_MIN = 235             # chasse eBay par mots-clés : toutes les 4 h (175 appels, rarement alertable :
+                                 # sans ISBN, pas de valeur documentée). Le quota va aux ISBN de ta base.
+ROTATION_MIN_QUOTA = 400         # sous ce nombre d'appels eBay restants, on garde le quota pour la chasse
 INTEL_EVERY_MIN = 115            # base de connaissances + stocks vendeurs : ~toutes les 2 h
 
 
@@ -112,6 +114,25 @@ def _minutes_since(conn, key) -> float:
         return 1e9
     then = datetime.strptime(last, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
     return (datetime.now(timezone.utc) - then).total_seconds() / 60
+
+
+def run_rotation(settings: Settings) -> int:
+    """À chaque passage : les ISBN de ta base les moins récemment contrôlés (≈ 1 500 par jour)."""
+    from .sweep import ebay_remaining
+    conn = db.connect(settings.db_path)
+    chat_id = settings.telegram_chat_id or db.get_setting(conn, "telegram_chat_id")
+    tg = Telegram(settings.telegram_token) if settings.telegram_token and not settings.dry_run else None
+    try:
+        ebay = EbayClient(settings.ebay_client_id, settings.ebay_client_secret)
+    except EbayError:
+        return 0
+    left = ebay_remaining(ebay)
+    if left is not None and left < ROTATION_MIN_QUOTA:
+        log.info("Quota eBay bas (%s appels restants) : contrôle des ISBN reporté", left)
+        return 0
+    gstats = pricegap.run(conn, ebay, tg, chat_id if tg else None, gbooks_key=settings.google_books_key)
+    log.info("ISBN contrôlés : %s · quota eBay restant avant : %s", gstats, left)
+    return 0
 
 
 def run_auto(settings: Settings) -> int:
@@ -136,6 +157,7 @@ def run_auto(settings: Settings) -> int:
         steps.append(("Chasse eBay (horaire) + sources rapides", run))   # run inclut les sources rapides
     else:
         steps.append(("Sources rapides", run_fast))
+        steps.append(("Contrôle des ISBN de ta base (eBay, par lots)", run_rotation))
     if _minutes_since(conn, "last_intel") >= INTEL_EVERY_MIN:
         db.set_setting(conn, "last_intel", db.now())
         steps.append(("Intelligence (toutes les 2 h)", run_intel))

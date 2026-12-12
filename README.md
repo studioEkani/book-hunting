@@ -26,7 +26,7 @@ Recherches (YAML + Telegram) → API eBay Browse → normalisation → dédoublo
   Telegram, crée d'abord un secret `DB_KEY` contenant l'ANCIEN token**, sinon la base devient illisible
   (le bot s'arrête alors sans rien écraser).
 - Rythme (`bot.yml`, toutes les 5 min) : Momox + alertes e-mail + commandes Telegram à chaque passage,
-  chasse eBay toutes les heures, intelligence toutes les 2 h.
+  chasse eBay par mots-clés toutes les 4 h, intelligence toutes les 2 h, et à chaque passage un lot d’ISBN de ta base contrôlé sur eBay FR + BE (chaque ISBN qui a des offres revu chaque jour, les autres tous les 3 jours).
 - Les tables distinguent **œuvre** (`works`), **édition** (`editions`), **annonce** (`listings`)
   et **exemplaire acheté** (`acquisitions`). `price_history` sépare les prix *affichés* des prix *réalisés*.
 
@@ -35,6 +35,12 @@ Jamais dans le code. Dans *Settings → Secrets and variables → Actions* :
 `TELEGRAM_BOT_TOKEN`, `EBAY_CLIENT_ID`, `EBAY_CLIENT_SECRET`, `ALERTS_EMAIL` et
 `ALERTS_EMAIL_APP_PASSWORD` (boîte Gmail des alertes, libellé `BookHunting`), et en option `TELEGRAM_CHAT_ID`
 (sinon il est détecté quand tu envoies `/start` au bot).
+
+## Chasse complète à la demande
+*Actions → BOOK HUNTING · manuel → Run workflow → mode `balayage`* : toute la base ISBN, d'un coup, sur eBay
+(5 pays, boutique Momox comprise), Bouquinerie du Sart, La Bourse aux Livres et Ammareal (≈ 2 h 30, le bot
+continue de tourner). Alertes Telegram avec les mêmes règles, et un tableau de tous les prix relevés
+(*Artifacts → balayage-rapport*).
 
 ## Scoring
 Le texte de l'annonce est passé dans des **regex** qui reconnaissent les mentions bibliophiliques,
