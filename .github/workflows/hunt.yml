@@ -5,20 +5,87 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "hunt = chasse eBay · test-telegram = message de test · dry-run = sans Telegram · rapide-dry-run = Momox + e-mails, sans Telegram"
+        description: "hunt = chasse eBay · balayage = toute la base ISBN, toutes les sources (≈ 2 h) · test-telegram = message de test · dry-run = sans Telegram · rapide-dry-run = Momox + e-mails, sans Telegram"
         type: choice
-        options: [hunt, test-telegram, dry-run, rapide-dry-run]
+        options: [hunt, balayage, balayage-dry-run, test-telegram, dry-run, rapide-dry-run]
         default: hunt
 
 permissions:
   contents: write
 
-concurrency:
-  group: bookhunting
-  cancel-in-progress: false
-
 jobs:
+  # Balayage complet : la collecte (longue) ne bloque pas le bot, elle n'écrit pas la base.
+  collecte:
+    if: startsWith(inputs.mode, 'balayage')
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    env:
+      DB_KEY: ${{ secrets.DB_KEY || secrets.TELEGRAM_BOT_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Lire la base (chiffrée), sans la modifier
+        run: scripts/db_sync.sh restore
+      - name: Collecte sur toutes les sources autorisées
+        env:
+          EBAY_CLIENT_ID: ${{ secrets.EBAY_CLIENT_ID }}
+          EBAY_CLIENT_SECRET: ${{ secrets.EBAY_CLIENT_SECRET }}
+        run: python -m bookhunting.sweep collect --file data/balayage.json --minutes 140
+      - uses: actions/upload-artifact@v4
+        with:
+          name: balayage-offres
+          path: data/balayage.json
+          retention-days: 3
+
+  alertes:
+    needs: collecte
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: bookhunting
+      cancel-in-progress: false
+    env:
+      DB_KEY: ${{ secrets.DB_KEY || secrets.TELEGRAM_BOT_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: balayage-offres
+          path: data
+      - name: Récupérer la base (chiffrée)
+        run: scripts/db_sync.sh restore
+      - name: Écarts de prix et alertes Telegram
+        if: hashFiles('data/ok') != ''
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python -m bookhunting.sweep apply --file data/balayage.json --report data/balayage.csv ${{ inputs.mode == 'balayage-dry-run' && '--dry-run' || '' }}
+      - name: Sauvegarder la base chiffrée
+        if: always() && inputs.mode == 'balayage'
+        run: scripts/db_sync.sh save
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: balayage-rapport
+          path: data/balayage.csv
+          retention-days: 7
+          if-no-files-found: ignore
+
   hunt:
+    if: ${{ !startsWith(inputs.mode, 'balayage') }}
+    concurrency:
+      group: bookhunting
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
