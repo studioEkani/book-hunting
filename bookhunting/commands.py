@@ -17,7 +17,7 @@ log = logging.getLogger(__name__)
 
 HELP = """<b>BOOK HUNTING · commandes</b>
 /recherches : liste de tes recherches
-/wishlist : recherches wishlist uniquement
+/wishlist [catégorie] : recherches wishlist (ex. <code>/wishlist jv</code>, photo, auto)
 <b>Ajouter plein de livres d'un coup :</b> colle simplement ta liste dans le bot, un livre par ligne (prix max optionnel : « Akira tome 1 80€ »)
 <b>Chasse aux Livres :</b> sur une liste (Perles rares...), fais Ctrl+A puis Ctrl+C et colle tout ici
 /ajouter nom | requête | budget | catégorie : ajoute une recherche wishlist
@@ -33,7 +33,9 @@ HELP = """<b>BOOK HUNTING · commandes</b>
 /sources : état réel de chaque source · /base : références rares suivies
 Les boutons sous chaque alerte sont pris en compte au prochain passage du bot (5 min environ)."""
 
-CATEGORIES = {"livre": "Livre", "manga": "Manga", "bd": "BD", "comics": "Comics"}
+CATEGORIES = {"livre": "Livre", "manga": "Manga", "bd": "BD", "comics": "Comics",
+              "jv": "Guide JV", "guide": "Guide JV", "photo": "Photobook", "photobook": "Photobook",
+              "auto": "Doc auto", "moto": "Doc auto", "competition": "Compétition", "compétition": "Compétition"}
 
 
 def _parse_price(s: str):
@@ -129,6 +131,42 @@ def _search_line(s) -> str:
     return f"{icon} <b>{s['id']}</b> · {esc(s['name'])} · <i>{esc(s['query'])}</i> · {budget}{state}"
 
 
+LIST_MAX_CHARS = 3800       # un message Telegram fait 4 096 caractères au plus
+
+
+def _search_list(rows, arg: str, cmd: str) -> str:
+    """Liste complète si elle tient dans un message, sinon résumé par catégorie
+    (« /wishlist jv » affiche une catégorie)."""
+    want = CATEGORIES.get(arg.strip().lower(), arg.strip()) if arg.strip() else None
+    if want:
+        rows = [r for r in rows if (r["category"] or "").lower() == want.lower()]
+        if not rows:
+            return f"Aucune recherche dans la catégorie « {esc(want)} »."
+    lines = [_search_line(s) for s in rows]
+    text = "\n".join(lines)
+    if len(text) <= LIST_MAX_CHARS:
+        return text
+    if want:
+        cut, size = [], 0
+        for line in lines:
+            if size + len(line) > LIST_MAX_CHARS - 80:
+                break
+            cut.append(line)
+            size += len(line) + 1
+        return "\n".join(cut) + f"\n… et {len(lines) - len(cut)} autres."
+    counts: dict[str, list[int]] = {}
+    for r in rows:
+        c = counts.setdefault(r["category"] or "Livre", [0, 0])
+        c[0] += 1
+        c[1] += 0 if r["active"] else 1
+    out = [f"<b>{len(rows)} recherches</b> :"]
+    for cat, (n, paused) in sorted(counts.items(), key=lambda kv: -kv[1][0]):
+        out.append(f"• {esc(cat)} : {n}" + (f" ({paused} en pause)" if paused else ""))
+    out.append(f"Détail : <code>{cmd} jv</code>, <code>{cmd} photo</code>, <code>{cmd} auto</code>, "
+               f"<code>{cmd} compétition</code>, <code>{cmd} livre</code>, <code>{cmd} manga</code>, <code>{cmd} bd</code>")
+    return "\n".join(out)
+
+
 MAX_WISHLIST = 200          # garde-fou : 1 appel eBay par recherche et par passage (quota 5 000/jour)
 PRICE_AT_END = re.compile(r"(?:\|\s*|\s+(?:max\s*)?)(\d+(?:[.,]\d+)?)\s*(?:€|eur|euros?)?\s*$", re.I)
 MANGA_HINT = re.compile(r"\b(manga|tome|vol\.?|volume|glenat|glénat|kana|pika|kurokawa|ki-oon|delcourt tonkam)\b", re.I)
@@ -151,7 +189,8 @@ def add_list(conn, text: str) -> str:
     """Ajoute d'un coup une liste de livres / auteurs / ISBN (un par ligne) à la wishlist."""
     lines = [l for l in text.splitlines() if l.strip()]
     added, already, isbns = [], 0, 0
-    count = conn.execute("SELECT COUNT(*) FROM searches WHERE mode='wishlist'").fetchone()[0]
+    # seules tes recherches ajoutées depuis Telegram comptent : celles du YAML ont leur propre fréquence
+    count = conn.execute("SELECT COUNT(*) FROM searches WHERE mode='wishlist' AND origin<>'yaml'").fetchone()[0]
     for raw in lines:
         title, price = parse_line(raw)
         if len(title) < 3:
@@ -223,7 +262,7 @@ def handle_command(conn, text: str, actions_url: str = "") -> str:
         rows = conn.execute(f"SELECT * FROM searches {where} ORDER BY mode DESC, id").fetchall()
         if not rows:
             return "Aucune recherche. Ajoute-en une avec /ajouter"
-        return "\n".join(_search_line(s) for s in rows)
+        return _search_list(rows, arg, cmd)
 
     if cmd == "/ajouter":
         parts = [p.strip() for p in arg.split("|")]

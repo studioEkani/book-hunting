@@ -84,3 +84,71 @@ def test_no_alert_without_value():
     assert intel.alert_value({"offer": {}, "ref": ref, "value": 80.0, "n_values": 3}) is None
     # marché spécialiste trouvé par le titre : refusé
     assert intel.alert_value({"kind": "marche_specialiste", "offer": {}, "market": {"price_eur": 1027}}) is None
+
+
+def test_groups_frequency_and_retired(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from bookhunting.config import load_yaml_searches, retired_searches
+    y = tmp_path / "s.yaml"
+    y.write_text("""
+defaults: {marketplaces: [EBAY_FR], max_price: 150}
+searches:
+  - {name: Livres photo & catalogues, query: photobook}
+retired: [Livres photo & catalogues, Daido Moriyama first edition]
+search_groups:
+  - prefix: Photo
+    category: Photobook
+    every_hours: 24
+    marketplaces: [EBAY_FR, EBAY_GB]
+    ebay_category_ids: ""
+    queries:
+      - Larry Clark Tulsa 1971
+      - {label: Fukase, query: fukase ravens}
+""", encoding="utf-8")
+    data, specs = load_yaml_searches(y)
+    tulsa = next(s for s in specs if s.name == "Photo · Larry Clark Tulsa 1971")
+    assert tulsa.every_hours == 24 and tulsa.marketplaces == ["EBAY_FR", "EBAY_GB"]
+    assert tulsa.ebay_category_ids == "" and tulsa.mode == "wishlist" and tulsa.max_price == 150
+    assert any(s.name == "Photo · Fukase" and s.query == "fukase ravens" for s in specs)
+
+    conn = db.connect(":memory:")
+    db.add_search(conn, "Moriyama", "Daido Moriyama first edition")     # ajoutée depuis Telegram
+    db.sync_yaml_searches(conn, specs)
+    assert db.retire_searches(conn, retired_searches(data)) == 2
+    assert db.find_search(conn, "Livres photo & catalogues") is None and db.find_search(conn, "Moriyama") is None
+
+    s = db.find_search(conn, "Photo · Larry Clark Tulsa 1971")
+    assert db.search_due(s)                      # jamais lancée
+    db.mark_search_run(conn, s["id"])
+    s = db.find_search(conn, s["name"])
+    assert not db.search_due(s)
+    later = datetime.now(timezone.utc) + timedelta(hours=23, minutes=40)
+    assert db.search_due(s, later)               # tolérance de 30 min
+
+
+def test_long_wishlist_is_summarised():
+    conn = db.connect(":memory:")
+    for i in range(80):
+        db.add_search(conn, f"Porsche manuel {i}", f"porsche workshop manual original {i}", category="Doc auto")
+    db.add_search(conn, "Akira", "akira glenat", category="Manga")
+    out = handle_command(conn, "/wishlist")
+    assert "81 recherches" in out and "Doc auto : 80" in out and len(out) < 4096
+    assert "Akira" in handle_command(conn, "/wishlist manga")
+    out = handle_command(conn, "/wishlist auto")
+    assert "Porsche manuel 0" in out and len(out) < 4096
+
+
+def test_migration_adds_frequency_columns(tmp_path):
+    import sqlite3
+    p = tmp_path / "old.db"
+    old = sqlite3.connect(p)
+    old.execute("CREATE TABLE searches (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, query TEXT NOT NULL,"
+                " mode TEXT NOT NULL DEFAULT 'opportunity', category TEXT NOT NULL DEFAULT 'Livre', max_price REAL,"
+                " marketplaces TEXT NOT NULL DEFAULT '[\"EBAY_FR\"]', ebay_category_ids TEXT NOT NULL DEFAULT '267',"
+                " active INTEGER NOT NULL DEFAULT 1, origin TEXT NOT NULL DEFAULT 'yaml',"
+                " created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
+    old.commit()
+    old.close()
+    conn = db.connect(p)
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(searches)")}
+    assert {"every_hours", "last_run"} <= cols
