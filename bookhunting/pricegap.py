@@ -32,12 +32,13 @@ from .telegram import TelegramError, esc
 log = logging.getLogger(__name__)
 
 
-# 2 pays par contrôle pour tenir le quota eBay (5 000 appels/jour) avec ~1 500 ISBN à revoir chaque jour.
-# Le balayage complet (bookhunting.sweep) interroge 5 pays.
-DEFAULT_MARKETPLACES = ["EBAY_FR", "EBAY_DE"]
+# 2 pays par contrôle pour tenir le quota eBay (5 000 appels/jour) avec ~1 500 ISBN.
+# Mesuré au balayage du 10/12/2026 : eBay FR trouve 295 ISBN de la base, BE en ajoute 35.
+DEFAULT_MARKETPLACES = ["EBAY_FR", "EBAY_BE"]
 MIN_OFFERS = 3                  # en dessous, pas de comparaison fiable
 MIN_COMPARABLES = 3             # prix d'AUTRES exemplaires du même livre exigés avant une alerte
-CHECK_INTERVAL_H = 20           # chaque ISBN est recontrôlé une fois par jour
+CHECK_INTERVAL_H = 20           # un ISBN qui a des offres est recontrôlé une fois par jour
+EMPTY_INTERVAL_H = 72           # sans aucune offre (3 ISBN sur 4) : tous les 3 jours, le quota va aux autres
 MAX_WATCHES_PER_RUN = 11        # 11 ISBN x 2 pays = 22 appels par passage ; 144 passages/jour = toute la base
 MANUAL_OFFER_DAYS = 30          # un prix saisi à la main compte pendant 30 jours
 ECB_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
@@ -131,11 +132,14 @@ def due_watches(conn, force=False, limit=MAX_WATCHES_PER_RUN):
     recherche par titre mélange les éditions et ne peut jamais donner d'alerte (règle d'Aline),
     elle gaspillerait le quota eBay."""
     ensure_schema(conn)
-    limit_ts = (datetime.now(timezone.utc) - timedelta(hours=CHECK_INTERVAL_H)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now = datetime.now(timezone.utc)
+    limit_ts = (now - timedelta(hours=CHECK_INTERVAL_H)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    empty_ts = (now - timedelta(hours=EMPTY_INTERVAL_H)).strftime("%Y-%m-%dT%H:%M:%SZ")
     where = "active=1 AND isbn IS NOT NULL"
     if not force:
-        where += " AND (last_checked IS NULL OR last_checked < ?)"
-    params = () if force else (limit_ts,)
+        where += (" AND (last_checked IS NULL OR last_checked < ? OR (last_checked < ? AND EXISTS("
+                  "SELECT 1 FROM price_offers o WHERE o.watch_id=price_watches.id AND o.active=1)))")
+    params = () if force else (empty_ts, limit_ts)
     return conn.execute(f"SELECT * FROM price_watches WHERE {where} ORDER BY last_checked IS NOT NULL,"
                         f" last_checked LIMIT ?", (*params, limit)).fetchall()
 

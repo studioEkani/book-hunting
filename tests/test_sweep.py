@@ -76,3 +76,14 @@ def test_check_on_one_country_keeps_other_countries_offers():
     pricegap.save_offers(conn, wid, [{**o, "source": "ebay:EBAY_IT", "offer_id": "it1"}])
     pricegap.save_offers(conn, wid, [{**o, "source": "ebay:EBAY_FR", "offer_id": "fr1"}], queried=("ebay:EBAY_FR",))
     assert {x["offer_id"] for x in pricegap.active_offers(conn, wid)} == {"it1", "fr1"}
+
+
+def test_isbn_without_offers_checked_less_often():
+    conn = db.connect(":memory:")
+    a, _ = pricegap.add_watch(conn, ISBN)
+    b, _ = pricegap.add_watch(conn, "9782070368228")
+    pricegap.save_offers(conn, a, [{"source": "ebay:EBAY_FR", "offer_id": "1", "total_eur": 9, "kind": "affiche"}])
+    from datetime import datetime, timedelta, timezone
+    day_ago = (datetime.now(timezone.utc) - timedelta(hours=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    conn.execute("UPDATE price_watches SET last_checked=?", (day_ago,))
+    assert [w["id"] for w in pricegap.due_watches(conn)] == [a]

@@ -26,7 +26,7 @@ Recherches (YAML + Telegram) → API eBay Browse → normalisation → dédoublo
   Telegram, crée d'abord un secret `DB_KEY` contenant l'ANCIEN token**, sinon la base devient illisible
   (le bot s'arrête alors sans rien écraser).
 - Rythme (`bot.yml`, toutes les 5 min) : Momox + alertes e-mail + commandes Telegram à chaque passage,
-  chasse eBay par mots-clés toutes les 4 h, intelligence toutes les 2 h, et à chaque passage un lot d’ISBN de ta base contrôlé sur eBay FR + DE (toute la base revue chaque jour).
+  chasse eBay par mots-clés toutes les 4 h, intelligence toutes les 2 h, et à chaque passage un lot d’ISBN de ta base contrôlé sur eBay FR + BE (chaque ISBN qui a des offres revu chaque jour, les autres tous les 3 jours).
 - Les tables distinguent **œuvre** (`works`), **édition** (`editions`), **annonce** (`listings`)
   et **exemplaire acheté** (`acquisitions`). `price_history` sépare les prix *affichés* des prix *réalisés*.
 
