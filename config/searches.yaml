@@ -3,6 +3,8 @@
 #
 # mode: wishlist     -> ouvrages / auteurs que tu cherches (bonus de score)
 # mode: opportunity  -> chasse large : mentions bibliophiliques, fautes, lots
+# every_hours        -> fréquence propre (24 = une fois par jour). Sans : à chaque chasse.
+# ebay_category_ids: "" -> toutes les catégories eBay (guides JV et docs auto ne sont pas rangés en « Livres »)
 # Syntaxe eBay : (a, b) = a OU b.
 
 defaults:
@@ -33,9 +35,6 @@ searches:
   - name: Mangas séries complètes
     query: manga ("série complète", intégrale, "tomes 1 à", "lot complet")
     category: Manga
-  - name: Livres photo & catalogues
-    query: (photobook, "livre photo", monographie, "catalogue d'exposition") (signé, épuisé, "first edition", "édition originale")
-    category: Livre
   - name: Lots à trier / successions
     query: (lot, carton, succession, débarras) ("livres anciens", "bd anciennes", "vieux livres")
     category: Livre
@@ -44,3 +43,237 @@ searches:
   # ---------- MODE 1 : WISHLIST (exemples, à remplacer par les tiens) ----------
   # Ajoute tes propres recherches depuis Telegram :
   #   /ajouter Akira Glénat EO | akira glenat | 80 | Manga
+
+# Recherches retirées : supprimées de la base au prochain passage (nom ou requête exacte).
+# Règle d'Aline (10/12/2026) : plus de recherche photobook générique, uniquement des titres exacts.
+retired:
+  - Livres photo & catalogues
+  - Daido Moriyama first edition
+
+# ---------- GROUPES (demande d'Aline du 10/12/2026) ----------
+# Une ligne = une recherche eBay. Le nom affiché dans /wishlist = « préfixe · requête ».
+# Rappel valeur : une alerte Telegram exige une valeur documentée par le MÊME ISBN
+# (≥ 3 comparables, marge ≥ 30 %). Sans ISBN, l'annonce est enregistrée mais pas alertée.
+search_groups:
+  # 🎮 Priorité n°1 : toutes les 4 h, eBay France + Royaume-Uni (guides surtout en anglais)
+  - prefix: JV
+    category: Guide JV
+    every_hours: 4
+    max_price: 200
+    ebay_category_ids: ""
+    marketplaces: [EBAY_FR, EBAY_GB]
+    queries:
+      - Silent Hill 3 BradyGames
+      - {label: Silent Hill 2 Piggyback FR, query: silent hill 2 piggyback (français, francais, fr), marketplaces: [EBAY_FR]}
+      - {label: Silent Hill 1 strategy guide, query: Silent Hill strategy guide}
+      - Silent Hill 4 strategy guide
+      - Resident Evil strategy guide BradyGames
+      - Resident Evil 2 strategy guide
+      - Resident Evil 3 strategy guide
+      - Resident Evil Code Veronica guide
+      - Haunting Ground strategy guide
+      - Rule of Rose strategy guide
+      - Kuon strategy guide
+      - Fatal Frame strategy guide
+      - Project Zero guide
+      - Clock Tower strategy guide
+      - Metal Gear Solid official strategy guide
+      - Metal Gear Solid 2 Piggyback
+      - Metal Gear Solid 3 Piggyback
+      - Final Fantasy Piggyback collector
+      - Dragon Quest strategy guide
+      - Shin Megami Tensei strategy guide
+      - Persona strategy guide
+      - Xenogears strategy guide
+      - Suikoden strategy guide
+      - Parasite Eve strategy guide
+      - Vagrant Story strategy guide
+      - Dark Souls Future Press
+      - Dark Souls II Future Press
+      - Dark Souls III Future Press
+      - Bloodborne Future Press
+      - Bloodborne Old Hunters Future Press
+      - Armored Core Future Press
+
+  # 🎮 Rétrogradés : seulement s'ils sont franchement sous le marché (pas juste « OOP »)
+  - prefix: JV décote forte
+    category: Guide JV
+    every_hours: 12
+    max_price: 200
+    ebay_category_ids: ""
+    marketplaces: [EBAY_FR, EBAY_GB]
+    queries:
+      - Sekiro Future Press
+      - Elden Ring Future Press
+
+  # 📷 Titres exacts uniquement, une fois par jour (rare mais erreurs de prix énormes)
+  - prefix: Photo
+    category: Photobook
+    every_hours: 24
+    max_price: 200
+    ebay_category_ids: "267"
+    marketplaces: [EBAY_FR, EBAY_GB]
+    queries:
+      - Masahisa Fukase Ravens 1986
+      - Masahisa Fukase Karasu Sokyu-sha
+      - Larry Clark Tulsa 1971
+      - William Eggleston Guide 1976
+      - Alec Soth Sleeping by the Mississippi first edition
+      - Daido Moriyama Japan A Photo Theater
+      - Daido Moriyama Farewell Photography first edition
+      - Daido Moriyama Shashin yo Sayonara
+      - Nobuyoshi Araki Sentimental Journey first edition
+      - Rinko Kawauchi Utatane first edition
+      - Rinko Kawauchi Illuminance first edition
+      - Peter Beard End of the Game first edition
+      - Robert Frank The Americans first edition
+      - Diane Arbus Aperture first edition
+      - Ed Ruscha Twentysix Gasoline Stations
+      - Ed Ruscha Every Building Sunset Strip
+      - William Klein New York first edition
+      - Josef Koudelka Gypsies first edition
+      - Nan Goldin Ballad of Sexual Dependency first edition
+      - Sally Mann Immediate Family first edition
+      - Stephen Shore Uncommon Places first edition
+      - Richard Avedon In the American West first edition
+
+  # 🚗 Documentation auto / moto (atelier, pièces, propriétaire, carnet, concession, compétition)
+  # Toutes les 12 h, pays choisis selon la langue des documents.
+  - prefix: Porsche
+    category: Doc auto
+    every_hours: 12
+    max_price: 200
+    ebay_category_ids: ""
+    marketplaces: [EBAY_FR, EBAY_DE]
+    queries:
+      - Porsche Werkstatthandbuch original
+      - Porsche factory workshop manual original
+      - Porsche 356 workshop manual original
+      - Porsche 911 workshop manual original
+      - Porsche 964 workshop manual
+      - Porsche 993 workshop manual
+      - Porsche Ersatzteilkatalog original
+      - Porsche parts catalogue original
+      - Porsche Betriebsanleitung original
+      - Porsche owner's manual original
+      - Porsche service book original
+      - Porsche document wallet
+      - Porsche dealer manual
+      - Porsche technical bulletin
+      - Porsche competition manual
+  - prefix: Ferrari
+    category: Doc auto
+    every_hours: 12
+    max_price: 200
+    ebay_category_ids: ""
+    marketplaces: [EBAY_FR, EBAY_IT]
+    queries:
+      - Ferrari manuale officina originale
+      - Ferrari workshop manual original
+      - Ferrari catalogo ricambi originale
+      - Ferrari parts catalogue original
+      - Ferrari uso manutenzione originale
+      - Ferrari owner's manual original
+      - Ferrari service book original
+      - Ferrari document wallet
+      - Ferrari dealer brochure original
+      - Ferrari press kit
+      - Ferrari technical bulletin
+      - label: Ferrari modèles à privilégier (manuels)
+        query: ferrari (dino, 308, 328, 348, testarossa, f40, 512, 250, 275, 330, 365) (manuale, manual, catalogo, libretto, handbook)
+  - prefix: Lancia
+    category: Doc auto
+    every_hours: 12
+    max_price: 200
+    ebay_category_ids: ""
+    marketplaces: [EBAY_FR, EBAY_IT]
+    queries:
+      - Lancia Delta Integrale manuale officina
+      - Lancia Delta Integrale uso manutenzione
+      - Lancia Delta Integrale catalogo ricambi
+      - Lancia Stratos manuale officina
+      - Lancia homologation
+      - Lancia competition manual
+  - prefix: Alpine/Renault
+    category: Doc auto
+    every_hours: 12
+    max_price: 200
+    ebay_category_ids: ""
+    marketplaces: [EBAY_FR]
+    queries:
+      - Alpine A110 manuel atelier original
+      - Alpine A110 catalogue pièces
+      - Alpine A310 manuel atelier
+      - Renault 5 Turbo manuel réparation
+      - Renault 5 Turbo MR
+      - Renault 5 Turbo catalogue pièces
+      - Renault Sport documentation compétition
+      - Renault homologation rallye
+  - prefix: BMW
+    category: Doc auto
+    every_hours: 12
+    max_price: 200
+    ebay_category_ids: ""
+    marketplaces: [EBAY_FR, EBAY_DE]
+    queries:
+      - BMW E30 M3 workshop manual original
+      - BMW M3 Teilekatalog
+      - BMW Betriebsanleitung E30 M3
+      - BMW M3 owner's manual
+      - BMW M3 service book
+      - BMW Motorsport technical manual
+  - prefix: Mercedes
+    category: Doc auto
+    every_hours: 12
+    max_price: 200
+    ebay_category_ids: ""
+    marketplaces: [EBAY_FR, EBAY_DE]
+    queries:
+      - Mercedes 190E 2.3-16 workshop manual
+      - Mercedes 190E 2.5-16 workshop manual
+      - Mercedes W113 workshop manual
+      - Mercedes W198 workshop manual
+      - Mercedes Werkstatthandbuch original
+      - Mercedes Tabellenbuch original
+      - Mercedes Betriebsanleitung oldtimer
+  - prefix: Moto
+    category: Doc auto
+    every_hours: 12
+    max_price: 200
+    ebay_category_ids: ""
+    marketplaces: [EBAY_FR, EBAY_GB]
+    queries:
+      - Honda CB750 factory service manual original
+      - Honda CBX factory service manual original
+      - Kawasaki Z1 service manual original
+      - Kawasaki H2 service manual original
+      - Yamaha RD350 service manual original
+      - Yamaha RD500 workshop manual
+      - Ducati 750SS workshop manual
+      - Ducati 900SS workshop manual
+      - Ducati parts catalogue original
+
+  # 🏁 Compétition / homologation : niche « en veille », une fois par jour, eBay France
+  - prefix: Compétition
+    category: Compétition
+    every_hours: 24
+    max_price: 200
+    ebay_category_ids: ""
+    marketplaces: [EBAY_FR]
+    queries:
+      - FIA homologation papers
+      - fiche homologation FIA
+      - homologation rallye
+      - competition manual
+      - rally preparation manual
+      - works team manual
+      - competition parts catalogue
+      - Group B homologation
+      - Groupe 4 homologation
+      - Groupe A homologation
+      - Porsche competition department
+      - Renault Sport compétition documentation
+      - Peugeot Talbot Sport documentation
+      - Lancia Corse documentation
+      - label: Modèles phares (homologation / compétition)
+        query: (quattro, "205 t16", "205 turbo 16", "r5 turbo", "5 turbo", alpine, "escort rs", "037", "delta s4", stratos) (homologation, "fiche fia", "competition manual", "manuel compétition", "groupe b", "group b")

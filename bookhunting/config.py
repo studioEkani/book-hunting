@@ -62,24 +62,44 @@ class SearchSpec:
     category: str = "Livre"            # Livre, Manga, BD, Comics
     max_price: float | None = None
     marketplaces: list[str] = field(default_factory=lambda: ["EBAY_FR"])
-    ebay_category_ids: str = "267"     # 267 = Livres, BD, revues
+    ebay_category_ids: str = "267"     # 267 = Livres, BD, revues ; "" = toutes les catégories eBay
     active: bool = True
+    every_hours: float | None = None   # fréquence propre (ex. 24 = une fois par jour) ; None = à chaque chasse
+
+
+def _spec(merged: dict) -> SearchSpec:
+    return SearchSpec(
+        name=merged["name"],
+        query=merged["query"],
+        mode=merged.get("mode", "opportunity"),
+        category=merged.get("category", "Livre"),
+        max_price=merged.get("max_price"),
+        marketplaces=list(merged.get("marketplaces", ["EBAY_FR"])),
+        ebay_category_ids=str(merged.get("ebay_category_ids", "267") or ""),
+        active=merged.get("active", True),
+        every_hours=merged.get("every_hours"),
+    )
 
 
 def load_yaml_searches(path: Path) -> tuple[dict, list[SearchSpec]]:
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     defaults = data.get("defaults", {})
     specs = []
-    for raw in data.get("searches", []):
-        merged = {**defaults, **raw}
-        specs.append(SearchSpec(
-            name=merged["name"],
-            query=merged["query"],
-            mode=merged.get("mode", "opportunity"),
-            category=merged.get("category", "Livre"),
-            max_price=merged.get("max_price"),
-            marketplaces=list(merged.get("marketplaces", ["EBAY_FR"])),
-            ebay_category_ids=str(merged.get("ebay_category_ids", "267")),
-            active=merged.get("active", True),
-        ))
+    for raw in data.get("searches") or []:
+        specs.append(_spec({**defaults, **raw}))
+    # Groupes : mêmes réglages (catégorie, fréquence, pays, budget) pour une liste de requêtes.
+    # Une requête = une ligne ; le nom affiché est « préfixe · requête ».
+    for group in data.get("search_groups") or []:
+        common = {k: v for k, v in group.items() if k not in ("queries", "prefix")}
+        prefix = group.get("prefix") or common.get("category", "")
+        for q in group.get("queries") or []:
+            entry = {"query": q} if isinstance(q, str) else dict(q)
+            entry.setdefault("name", f"{prefix} · {entry.get('label') or entry['query']}"[:80])
+            entry.pop("label", None)
+            specs.append(_spec({**defaults, "mode": "wishlist", **common, **entry}))
     return data, specs
+
+
+def retired_searches(data: dict) -> list[str]:
+    """Recherches retirées (nom ou requête), supprimées de la base au prochain passage."""
+    return [str(x) for x in data.get("retired") or []]

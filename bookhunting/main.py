@@ -14,7 +14,7 @@ import sys
 
 from . import calpaste, db, fast, intel, isbnbase, pricegap
 from .commands import discover_chat_id, handle_updates
-from .config import Settings, load_yaml_searches
+from .config import Settings, load_yaml_searches, retired_searches
 from .notify import alert_buttons, format_alert
 from .scoring import assess
 from .sources.ebay import EbayClient, EbayError
@@ -154,8 +154,11 @@ def run(settings: Settings) -> int:
     stats = {"searches_run": 0, "items_seen": 0, "new_listings": 0, "alerts_sent": 0}
     errors: list[str] = []
 
-    _, specs = load_yaml_searches(settings.searches_path)
+    data, specs = load_yaml_searches(settings.searches_path)
     db.sync_yaml_searches(conn, specs)
+    gone = db.retire_searches(conn, retired_searches(data))
+    if gone:
+        log.info("%d recherche(s) retirée(s) (liste « retired » du YAML)", gone)
 
     tg, chat_id = None, None
     if settings.telegram_token and not settings.dry_run:
@@ -178,8 +181,13 @@ def run(settings: Settings) -> int:
     first_run = db.get_setting(conn, "initialized") is None
     ebay = EbayClient(settings.ebay_client_id, settings.ebay_client_secret)
     to_alert = []
+    skipped = 0
     for s in db.active_searches(conn):
         search = dict(s)
+        if not db.search_due(s):          # fréquence propre (photobooks 1 fois/jour, etc.)
+            skipped += 1
+            continue
+        db.mark_search_run(conn, search["id"])
         # Premier passage d'une recherche : ses résultats existants servent de « base ».
         # On ne signale que les P1 (3 max) pour éviter une avalanche d'alertes.
         baseline_key = f"baselined:{search['id']}"
@@ -219,7 +227,7 @@ def run(settings: Settings) -> int:
                 elif (state == "price_drop" and a.priority in ("P1", "P2")
                       and db.already_alerted(conn, lid, "new")):
                     to_alert.append((a.score, lid, item, search, a, "price_drop", old_price))
-    log.info("eBay : %d appel(s) API", ebay.calls)
+    log.info("eBay : %d appel(s) API · %d recherche(s) pas encore dues", ebay.calls, skipped)
 
     # Dédoublonnage inter-recherches : une annonce trouvée par 2 recherches = 1 alerte
     seen_ids, queue = set(), []
