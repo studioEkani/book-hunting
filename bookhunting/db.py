@@ -129,7 +129,7 @@ CREATE TABLE IF NOT EXISTS price_watches (
     isbn TEXT,
     query TEXT,
     label TEXT NOT NULL,
-    min_gap_pct REAL NOT NULL DEFAULT 40,
+    min_gap_pct REAL NOT NULL DEFAULT 30,
     min_gap_eur REAL NOT NULL DEFAULT 10,
     active INTEGER NOT NULL DEFAULT 1,
     origin TEXT NOT NULL DEFAULT 'telegram',   -- telegram | alerte | auto
@@ -273,6 +273,11 @@ def connect(path: Path | str) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    if get_setting(conn, "gap_pct_30") is None:
+        # Ancien seuil d'écart par défaut (40 %) : il écartait des livres à plus de 30 % de marge nette.
+        # Les seuils choisis avec /suivre et ceux de la découverte (50 %) ne changent pas.
+        conn.execute("UPDATE price_watches SET min_gap_pct=30 WHERE min_gap_pct=40 AND origin<>'telegram'")
+        set_setting(conn, "gap_pct_30", "1")
     return conn
 
 

@@ -25,7 +25,11 @@ class Telegram:
         self.http = session or requests.Session()
 
     def call(self, method: str, **payload):
-        r = self.http.post(API.format(token=self.token, method=method), json=payload, timeout=30)
+        try:
+            r = self.http.post(API.format(token=self.token, method=method), json=payload, timeout=30)
+        except requests.RequestException as exc:
+            # coupure réseau : l'appelant continue (Momox, e-mails...) au lieu de perdre tout le passage
+            raise TelegramError(f"{method} : réseau ({type(exc).__name__})") from None
         try:
             body = r.json()
         except ValueError:

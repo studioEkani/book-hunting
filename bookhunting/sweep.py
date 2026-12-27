@@ -14,7 +14,7 @@ interroge TOUTES les références d'un coup, sur toutes les sources lisibles lé
 Deux temps, pour ne pas bloquer le bot pendant la collecte :
 1. `collect` (long, sans écrire la base) : offres de chaque ISBN -> fichier JSON ;
 2. `apply` (quelques secondes, verrou de la base) : offres enregistrées, écarts calculés,
-   alertes Telegram avec les règles d'Aline (même ISBN, 3 comparables, marge ≥ 30 % et ≥ 10 €,
+   alertes Telegram avec les règles d'Aline (même ISBN, 2 comparables, marge ≥ 30 % et ≥ 10 €,
    achat ≤ 200 €).
 """
 from __future__ import annotations
