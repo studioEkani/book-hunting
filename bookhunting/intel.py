@@ -629,7 +629,8 @@ def format_alert(a: dict) -> str:
                 buy_total=buy, shipping_known=o.get("shipping") is not None,
                 platform=SOURCE_NAME.get(o["source"], o["source"]), url=o["url"],
                 ref_price=ref_price, ref_label=ref_label, margin=margin, margin_pct=mpct, confidence=conf,
-                why=", ".join(why), to_check="" if a["kind"] == "ecart" else "même édition ?")
+                why=", ".join(why),
+                to_check=pricegap.few_comparables_warning(gap) if a["kind"] == "ecart" and gap else "même édition ?")
 
 
 def alert_buttons(a: dict):
@@ -639,7 +640,7 @@ def alert_buttons(a: dict):
 
 def alert_value(a: dict) -> float | None:
     """Valeur de référence documentée de l'alerte, ou None."""
-    """Seules sources acceptées : des prix du MÊME ISBN (même édition), au moins 3 comparables.
+    """Seules sources acceptées : des prix du MÊME ISBN (même édition), au moins 2 comparables.
     Un rapprochement par le titre (marché spécialiste, référence de la base) mélange les éditions
     (ex. poche Points à 2 € vs EO à 1 000 €) : jamais utilisé comme valeur."""
     o, ref, gap = a.get("offer") or {}, a.get("ref"), a.get("gap")

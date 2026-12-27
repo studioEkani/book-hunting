@@ -95,8 +95,51 @@ def test_gap_commands():
 
 
 def test_isbn_only_and_dispersion_rules():
-    # 2 comparables seulement : pas d'alerte
+    # 2 comparables seulement et 400 fois plus chers : pas d'alerte (autre édition)
     assert pricegap.compute_gap([offer("a", 1, 2.4), offer("b", 2, 1000), offer("c", 3, 1050)]).priority is None
     # même titre, éditions mélangées (poches à 2-10 € et une EO à 1 000 €) : dispersé -> pas d'alerte
     g = pricegap.compute_gap([offer("a", 1, 2.4), offer("b", 2, 3), offer("c", 3, 1000), offer("d", 4, 1027)])
     assert g.priority is None and any("dispersés" in r for r in g.reasons)
+
+
+def test_two_comparables_alert_with_warning():
+    g = pricegap.compute_gap([offer("a", 1, 7), offer("b", 2, 35), offer("c", 3, 37)])
+    assert g.priority == "P2" and g.reference == 36
+    text = pricegap.format_gap_alert({"label": "x", "isbn": "9782070360024"}, g)
+    assert "seulement 2 prix comparables" in text
+    g3 = pricegap.compute_gap([offer("a", 1, 7), offer("b", 2, 35), offer("c", 3, 36), offer("d", 4, 37)])
+    assert "comparables" not in pricegap.format_gap_alert({"label": "x", "isbn": "9782070360024"}, g3)
+
+
+def test_net_margin_rule_decides_alone():
+    # 2 comparables : jamais « opportunité forte »
+    assert pricegap.compute_gap([offer("a", 1, 40), offer("b", 2, 150), offer("c", 3, 160)]).priority == "P2"
+    # 45 € pour une valeur de 69 € : marge nette 30 %, écart brut 35 % (ancien seuil caché : 40 %)
+    assert pricegap.compute_gap([offer("a", 1, 45), offer("b", 2, 60), offer("c", 3, 78)]).priority == "P2"
+    # sous 30 % de marge nette : toujours pas d'alerte
+    assert pricegap.compute_gap([offer("a", 1, 48), offer("b", 2, 60), offer("c", 3, 78)]).priority is None
+
+
+def test_old_default_gap_threshold_is_migrated(tmp_path):
+    conn = db.connect(tmp_path / "b.db")
+    base, _ = pricegap.add_watch(conn, "9782070360024", 40, origin="base-isbn")
+    mine, _ = pricegap.add_watch(conn, "9782723428262", 40)              # choisi par Aline avec /suivre
+    disc, _ = pricegap.add_watch(conn, "9782020965415", 50, origin="decouverte")
+    conn.execute("DELETE FROM settings WHERE key='gap_pct_30'")
+    conn.commit()
+    conn = db.connect(tmp_path / "b.db")
+    pct = dict(conn.execute("SELECT id, min_gap_pct FROM price_watches").fetchall())
+    assert (pct[base], pct[mine], pct[disc]) == (30, 40, 50)
+
+
+def test_telegram_network_cut_is_a_telegram_error():
+    import pytest
+    import requests
+    from bookhunting.telegram import Telegram, TelegramError
+
+    class Cut:
+        def post(self, url, **kw):
+            raise requests.ConnectionError("reset " + url)
+    with pytest.raises(TelegramError) as e:
+        Telegram("SECRET", Cut()).get_updates()
+    assert "SECRET" not in str(e.value)

@@ -36,7 +36,9 @@ log = logging.getLogger(__name__)
 # Mesuré au balayage du 10/12/2026 : eBay FR trouve 295 ISBN de la base, BE en ajoute 35.
 DEFAULT_MARKETPLACES = ["EBAY_FR", "EBAY_BE"]
 MIN_OFFERS = 3                  # en dessous, pas de comparaison fiable
-MIN_COMPARABLES = 3             # prix d'AUTRES exemplaires du même livre exigés avant une alerte
+MIN_COMPARABLES = 2             # prix d'AUTRES exemplaires du même livre exigés avant une alerte
+SOLID_COMPARABLES = 3           # en dessous, l'alerte part avec l'avertissement « seulement 2 prix comparables »
+DEFAULT_GAP_PCT = 30.0          # la règle qui décide est la marge nette ≥ 30 % (margin_ok), pas un 2e seuil caché
 CHECK_INTERVAL_H = 20           # un ISBN qui a des offres est recontrôlé une fois par jour
 EMPTY_INTERVAL_H = 72           # sans aucune offre (3 ISBN sur 4) : tous les 3 jours, le quota va aux autres
 MAX_WATCHES_PER_RUN = 11        # 11 ISBN x 2 pays = 22 appels par passage ; 144 passages/jour = toute la base
@@ -122,7 +124,7 @@ def add_watch(conn, text: str, min_gap_pct: float | None = None, origin="telegra
     cur = conn.execute(
         "INSERT INTO price_watches(key, isbn, query, label, min_gap_pct, origin, listing_id, created_at)"
         " VALUES(?,?,?,?,?,?,?,?)",
-        (key, isbn, query, (label or text).strip()[:120], min_gap_pct or 40, origin, listing_id, db.now()))
+        (key, isbn, query, (label or text).strip()[:120], min_gap_pct or DEFAULT_GAP_PCT, origin, listing_id, db.now()))
     conn.commit()
     return cur.lastrowid, True
 
@@ -290,7 +292,7 @@ class Gap:
     ref_sources: list[str] = field(default_factory=list)
 
 
-def compute_gap(offers: list[dict], min_gap_pct=40.0, min_gap_eur=10.0) -> Gap:
+def compute_gap(offers: list[dict], min_gap_pct=DEFAULT_GAP_PCT, min_gap_eur=10.0) -> Gap:
     """Écart = médiane des AUTRES offres - offre la moins chère (port compris, en €)."""
     market = sorted((o for o in offers if o.get("kind") in ("affiche", "manuel") and o.get("total_eur")),
                     key=lambda o: o["total_eur"])
@@ -308,6 +310,11 @@ def compute_gap(offers: list[dict], min_gap_pct=40.0, min_gap_eur=10.0) -> Gap:
         # Comparables trop dispersés (ex. un poche à 3 € et une EO à 1 000 € sous le même titre) :
         # la médiane ne veut rien dire, on n'alerte pas.
         gap.reasons.append("Prix comparables trop dispersés : éditions probablement différentes")
+        return gap
+    few = len(others) < SOLID_COMPARABLES
+    if few and cheapest["total_eur"] < ref / 10:
+        # Seulement 2 prix, et 10 fois plus chers : presque sûrement une autre édition (poche à 2 € vs EO à 1 000 €).
+        gap.reasons.append("Écart invraisemblable avec seulement 2 prix comparables")
         return gap
     gap.cheapest, gap.reference = cheapest, ref
     gap.ref_sources = [o["source"] for o in others]
@@ -330,7 +337,7 @@ def compute_gap(offers: list[dict], min_gap_pct=40.0, min_gap_eur=10.0) -> Gap:
     if not margin_ok(ref, cheapest["total_eur"]):
         gap.reasons.append(f"Marge sous {MIN_MARGIN_PCT:.0f} % ou {MIN_NET_MARGIN:.0f} € : pas d'alerte")
         return gap
-    if gap.gap_pct >= 60 and gap.net_margin >= max(50.0, MIN_NET_MARGIN):
+    if not few and gap.gap_pct >= 60 and gap.net_margin >= max(50.0, MIN_NET_MARGIN):   # P1 : 3 comparables ou plus
         gap.priority = "P1"
     elif gap.gap_pct >= min_gap_pct and gap.net_margin >= max(MIN_NET_MARGIN, min_gap_eur):
         gap.priority = "P2"
@@ -416,6 +423,11 @@ def ref_source(gap: Gap) -> str:
     return f"médiane de {gap.n_offers - 1} offres"
 
 
+def few_comparables_warning(gap: Gap) -> str:
+    n = gap.n_offers - 1
+    return f"valeur moins sûre : seulement {n} prix comparables" if n < SOLID_COMPARABLES else ""
+
+
 def format_gap_alert(watch, gap: Gap) -> str:
     from .notify import card
     c = gap.cheapest
@@ -424,7 +436,7 @@ def format_gap_alert(watch, gap: Gap) -> str:
                 ref_price=gap.reference,
                 ref_label=ref_source(gap), margin_pct=margin_pct(gap.reference, c["total_eur"]),
                 margin=gap.net_margin, confidence="bonne (même ISBN)" if watch["isbn"] else "moyenne (recherche par titre)",
-                why="", to_check="")
+                why="", to_check=few_comparables_warning(gap))
 
 
 def gap_buttons(watch, gap: Gap):
