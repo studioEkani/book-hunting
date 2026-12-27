@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS searches (
     ebay_category_ids TEXT NOT NULL DEFAULT '267',
     active INTEGER NOT NULL DEFAULT 1,
     origin TEXT NOT NULL DEFAULT 'yaml',   -- yaml | telegram
+    every_hours REAL,                      -- fréquence propre ; NULL = à chaque chasse
+    last_run TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -273,7 +275,17 @@ def connect(path: Path | str) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     return conn
+
+
+def _migrate(conn) -> None:
+    """Ajoute les colonnes apparues après la création d'une base existante."""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(searches)")}
+    for col, typ in (("every_hours", "REAL"), ("last_run", "TEXT")):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE searches ADD COLUMN {col} {typ}")
+    conn.commit()
 
 
 # ---------- settings ----------
@@ -296,10 +308,40 @@ def sync_yaml_searches(conn, specs) -> None:
     for s in specs:
         conn.execute(
             "INSERT OR IGNORE INTO searches(name, query, mode, category, max_price, marketplaces,"
-            " ebay_category_ids, active, origin, created_at, updated_at)"
-            " VALUES(?,?,?,?,?,?,?,?, 'yaml', ?, ?)",
+            " ebay_category_ids, active, origin, every_hours, created_at, updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?, 'yaml', ?, ?, ?)",
             (s.name, s.query, s.mode, s.category, s.max_price, json.dumps(s.marketplaces),
-             s.ebay_category_ids, int(s.active), ts, ts))
+             s.ebay_category_ids, int(s.active), getattr(s, "every_hours", None), ts, ts))
+    conn.commit()
+
+
+def retire_searches(conn, refs) -> int:
+    """Supprime les recherches retirées (même nom ou même requête, sans tenir compte des majuscules),
+    qu'elles viennent du YAML ou de Telegram. Renvoie le nombre supprimé."""
+    n = 0
+    for ref in refs:
+        n += conn.execute("DELETE FROM searches WHERE name=? COLLATE NOCASE OR query=? COLLATE NOCASE",
+                          (ref.strip(), ref.strip())).rowcount
+    conn.commit()
+    return n
+
+
+DUE_SLACK_MIN = 30          # la chasse ne tombe pas pile à l'heure : 30 min de tolérance
+
+
+def search_due(search, now_dt=None) -> bool:
+    """Une recherche avec sa propre fréquence n'est lancée que si son heure est venue."""
+    every = search["every_hours"] if "every_hours" in search.keys() else None
+    last = search["last_run"] if "last_run" in search.keys() else None
+    if not every or not last:
+        return True
+    now_dt = now_dt or datetime.now(timezone.utc)
+    then = datetime.strptime(last, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    return (now_dt - then).total_seconds() / 60 >= every * 60 - DUE_SLACK_MIN
+
+
+def mark_search_run(conn, search_id) -> None:
+    conn.execute("UPDATE searches SET last_run=? WHERE id=?", (now(), search_id))
     conn.commit()
 
 
